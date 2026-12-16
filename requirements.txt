@@ -1,0 +1,5 @@
+bleak
+numpy
+opencv-python
+torch
+pytest

@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+.pytest_cache/
+scan_*.json
+models/
+data/
