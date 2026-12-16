@@ -2,30 +2,23 @@
 
 steer is -1, 0 or +1; throttle is -1.0 .. 1.0.
 """
-import ctypes
-
 import numpy as np
 import torch
 from torch import nn
 
+from .keys import down
 from .vision import lookahead_error
 
 
 class Teleop:
     """WASD / arrow keys. Used for manual driving and for recording demonstrations."""
 
-    KEYS = {"fwd": (0x57, 0x26), "rev": (0x53, 0x28), "left": (0x41, 0x25), "right": (0x44, 0x27)}
-
     def __init__(self, speed=0.5):
         self.speed = speed
-        self._user32 = ctypes.windll.user32
-
-    def _down(self, name):
-        return any(self._user32.GetAsyncKeyState(k) & 0x8000 for k in self.KEYS[name])
 
     def act(self, scene):
-        steer = self._down("right") - self._down("left")
-        return steer, self.speed * (self._down("fwd") - self._down("rev"))
+        steer = down("d", "right") - down("a", "left")
+        return steer, self.speed * (down("w", "up") - down("s", "down"))
 
 
 class LineFollower:

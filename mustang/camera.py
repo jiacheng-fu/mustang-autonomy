@@ -1,4 +1,5 @@
 """Webcam capture on a background thread, always handing out the newest frame."""
+import sys
 import threading
 import time
 
@@ -7,15 +8,17 @@ import cv2
 
 class Camera:
     def __init__(self, index=0, width=1280, height=720, fps=30, exposure=None):
-        self.cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+        backend = {"win32": cv2.CAP_DSHOW, "darwin": cv2.CAP_AVFOUNDATION}.get(sys.platform, cv2.CAP_ANY)
+        self.cap = cv2.VideoCapture(index, backend)
         self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         self.cap.set(cv2.CAP_PROP_FPS, fps)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if exposure is not None:
-            # DirectShow exposure is log2 seconds: -7 is about 1/128 s. Short exposure
-            # avoids motion blur; not every webcam honours a manual setting.
+            # On Windows exposure is log2 seconds: -7 is about 1/128 s. Short exposure
+            # avoids motion blur. Not every webcam or OS honours a manual setting;
+            # macOS generally ignores it.
             self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
             self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
         if not self.cap.isOpened():

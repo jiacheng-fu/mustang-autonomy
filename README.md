@@ -50,6 +50,7 @@ This is a work in progress. What is and is not done:
 | `mustang/protocol.py` | Packet format, status decoding, device discovery |
 | `mustang/car.py` | Async BLE driver that resends the latest command at 25 Hz and stops the car on exit |
 | `mustang/camera.py` | Threaded webcam capture |
+| `mustang/keys.py` | Cross-platform held-key reading |
 | `mustang/vision.py` | Tape segmentation, car pose, car's-eye view |
 | `mustang/controllers.py` | Teleop, line follower, and the CNN driving policy |
 | `mustang/sim.py`, `planner.py`, `policy.py`, `episode.py` | Simulator, sampling MPC planner, MLP policy, episode runner |
@@ -60,12 +61,14 @@ This is a work in progress. What is and is not done:
 
 ## Running it
 
-Windows, Python 3.11 or newer, a Bluetooth adapter.
+Windows or macOS, Python 3.11 or newer, a Bluetooth adapter. On macOS the
+terminal needs Bluetooth, Camera and Input Monitoring permission.
 
 ```
 python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m pytest tests          # no hardware needed
+.venv\Scripts\activate                        # macOS: source .venv/bin/activate
+pip install -r requirements.txt
+python -m pytest tests                        # no hardware needed
 ```
 
 With the car switched on and the phone app closed:

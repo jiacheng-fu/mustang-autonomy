@@ -9,7 +9,6 @@ Esc quits. The car is stopped whenever it is not visible to the camera
 """
 import argparse
 import asyncio
-import ctypes
 import time
 from pathlib import Path
 
@@ -18,11 +17,11 @@ import numpy as np
 
 from mustang.camera import Camera
 from mustang.car import Car
+from mustang.keys import down
 from mustang.controllers import LineFollower, NeuralPolicy, Teleop
 from mustang.protocol import PERIOD
 from mustang.vision import perceive
 
-VK_ESCAPE = 0x1B
 
 
 def overlay(frame, scene, steer, throttle):
@@ -61,7 +60,7 @@ async def main():
 
     async def loop(car):
         nonlocal last_stamp
-        while not ctypes.windll.user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000:
+        while not down("esc"):
             frame, stamp = camera.read()
             if frame is None or stamp == last_stamp:
                 await asyncio.sleep(0.002)

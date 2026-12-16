@@ -12,31 +12,18 @@ Keys are read system-wide while this runs, so they work even if the
 terminal loses focus. Quit before typing elsewhere.
 """
 import asyncio
-import ctypes
 import sys
 
 from bleak import BleakClient
 
+from mustang.keys import down
 from mustang.protocol import LIGHT, NEUTRAL, PERIOD, WRITE, find_car, packet
 
 SPEEDS = {"1": 0x28, "2": 0x50, "3": 0x7F}  # offset from neutral
 STEER = 0x7F
 LEFT_IS_LOW = True  # flip if A and D come out swapped
-
-_user32 = ctypes.windll.user32
-VK_ESCAPE = 0x1B
-VK_SHIFT = 0x10
 PULSE_TICKS = 4  # pulse cycle length in 40 ms ticks
 PULSE_ON = 2     # ticks per cycle with steering applied (2 of 4 = half-strength turn)
-
-
-FORWARD, REVERSE, LEFT, RIGHT = ("W", 0x26), ("S", 0x28), ("A", 0x25), ("D", 0x27)  # letter, arrow
-
-
-def down(*keys):
-    return any(
-        _user32.GetAsyncKeyState(k if isinstance(k, int) else ord(k)) & 0x8000 for k in keys
-    )
 
 
 async def main():
@@ -48,26 +35,23 @@ async def main():
         print(__doc__.split("Run:")[0])
         speed, lights, l_was_down, tick = SPEEDS["1"], False, False, 0
         try:
-            while client.is_connected and not (down("Q") or down(VK_ESCAPE)):
+            while client.is_connected and not down("q", "esc"):
                 for key, value in SPEEDS.items():
                     if down(key):
                         speed = value
-                l_down = down("L")
+                l_down = down("l")
                 if l_down and not l_was_down:
                     lights = not lights
                 l_was_down = l_down
 
-                throttle = NEUTRAL + speed * (down(*FORWARD) - down(*REVERSE))
-                turn = down(*RIGHT) - down(*LEFT)
+                throttle = NEUTRAL + speed * (down("w", "up") - down("s", "down"))
+                turn = down("d", "right") - down("a", "left")
                 # Steering hardware is left/centre/right only. Holding Shift pulses
                 # full lock on and off to approximate a gentler turn.
                 tick += 1
-                if down(VK_SHIFT) and tick % PULSE_TICKS >= PULSE_ON:
+                if down("shift") and tick % PULSE_TICKS >= PULSE_ON:
                     turn = 0
-                if LEFT_IS_LOW:
-                    steer = NEUTRAL + STEER * turn
-                else:
-                    steer = NEUTRAL - STEER * turn
+                steer = NEUTRAL + STEER * turn * (1 if LEFT_IS_LOW else -1)
 
                 data = packet(steer=steer, throttle=throttle, flags=LIGHT if lights else 0)
                 await client.write_gatt_char(WRITE, data, response=False)

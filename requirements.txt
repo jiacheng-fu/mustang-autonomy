@@ -1,5 +1,6 @@
 bleak
 numpy
 opencv-python
+pynput
 torch
 pytest
