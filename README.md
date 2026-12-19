@@ -26,6 +26,7 @@ This is a work in progress. What is and is not done:
 | Keyboard driving from the PC (`wasd.py`) | Done, verified on the car |
 | Perception: tape track, car pose from roof stickers, car's-eye view | Implemented; tested on synthetic frames, not yet on the real camera |
 | Line-following controller | Implemented; unit-tested, not yet run on the car |
+| Calibration moves (speed, delay, turning radius) | Implemented; unit-tested on synthetic tracks, not yet run on the car |
 | Demonstration recording and CNN behaviour cloning | Implemented; no real data collected yet |
 | Simulator and sampling-based MPC planner | Working in simulation |
 | MLP policy distilled from the planner (DAgger) | Training script written; results pending |
@@ -55,6 +56,7 @@ This is a work in progress. What is and is not done:
 | `mustang/controllers.py` | Teleop, line follower, and the CNN driving policy |
 | `mustang/sim.py`, `planner.py`, `policy.py`, `episode.py` | Simulator, sampling MPC planner, MLP policy, episode runner |
 | `drive.py` | Main loop: camera, perception, controller, car; records demonstrations |
+| `calibrate.py`, `mustang/calib.py` | Scripted moves that measure speed, delay and turning radius from the camera |
 | `train_bc.py` | Trains the CNN on recorded demonstrations |
 | `train_policy.py` | Trains the MLP in simulation by imitating the planner |
 | `wasd.py`, `car_probe.py`, `ble_scan.py` | Keyboard driving and BLE diagnostics |
