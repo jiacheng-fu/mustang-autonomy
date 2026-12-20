@@ -57,3 +57,11 @@ def test_no_car_means_no_motion():
 def test_driving_net_shapes():
     steer, throttle = DrivingNet()(torch.zeros(2, 1, 64, 64))
     assert steer.shape == (2, 3) and throttle.shape == (2, 3)
+
+
+def test_random_scene_terminates_when_objects_box_each_other_out():
+    # Seed 42 places two objects that leave no legal spot for the third.
+    from mustang.sim import random_scene
+
+    world, start = random_scene(np.random.default_rng(42), ["red box", "shampoo bottle", "mug"])
+    assert len(world.objects) == 3

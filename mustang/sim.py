@@ -78,7 +78,12 @@ class Plant:
 def random_scene(rng, names, params=CarParams()):
     """Random objects and a start pose with minimum separations."""
     world = World()
+    tries = 0
     while len(world.objects) < len(names):
+        tries += 1
+        if tries > 200:  # the objects placed so far leave no room for the next: start over
+            world.objects.clear()
+            tries = 0
         x = rng.uniform(0.15, world.width - 0.15)
         y = rng.uniform(0.15, world.height - 0.15)
         if all(np.hypot(x - ox, y - oy) > 0.32 for ox, oy, _ in world.objects.values()):
