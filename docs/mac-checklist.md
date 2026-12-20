@@ -45,6 +45,8 @@ Everything a person has to do by hand at the Mac.
 - To switch the car on and confirm the headlights blink.
 - To lay the tape measure in view once, and to clear the track for the
   empty-track picture.
+- To hold the car with its wheels off the floor the first time each driving
+  script runs, while the stop keys are tested.
 - To place the car and catch it during calibration. It drives short straight
   runs and circles on its own and stops near the edge of the camera's view.
 - To drive laps with the keyboard for the recording, both directions.
