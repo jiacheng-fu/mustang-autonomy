@@ -1,0 +1,20 @@
+name: tests
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, python: "3.11" }    # Apple Silicon, like the machine that drives the car
+          - { os: macos-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.13" }  # like the machine that trains
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      - run: python -m pytest tests
+      - run: python selfcheck.py

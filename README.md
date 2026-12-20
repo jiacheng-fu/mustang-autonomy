@@ -24,12 +24,12 @@ This is a work in progress. What is and is not done:
 |---|---|
 | BLE protocol reverse-engineered ([write-up](docs/protocol.md)) | Done, verified on the car |
 | Keyboard driving from the PC (`wasd.py`) | Done, verified on the car |
-| Perception: tape track, car pose from roof stickers, car's-eye view | Implemented; tested on synthetic frames, not yet on the real camera |
+| Perception: tape track, car pose from a yellow hood sticker, car's-eye view | Implemented; tested on synthetic frames, not yet on the real camera |
 | Line-following controller | Implemented; unit-tested, not yet run on the car |
 | Calibration moves (speed, delay, turning radius) | Implemented; unit-tested on synthetic tracks, not yet run on the car |
-| Demonstration recording and CNN behaviour cloning | Implemented; no real data collected yet |
+| Demonstration recording and CNN behaviour cloning | Implemented; works end to end on a drawn track, no real data collected yet |
 | Simulator and sampling-based MPC planner | Working in simulation |
-| MLP policy distilled from the planner (DAgger) | Training script written; results pending |
+| MLP policy distilled from the planner (DAgger) | Trained in simulation; reaches about 73% success against the planner's 99%, so not yet a usable replacement |
 | Open-vocabulary object detection, language commands | Planned |
 
 ## The interesting constraints
@@ -57,6 +57,9 @@ This is a work in progress. What is and is not done:
 | `mustang/sim.py`, `planner.py`, `policy.py`, `episode.py` | Simulator, sampling MPC planner, MLP policy, episode runner |
 | `drive.py` | Main loop: camera, perception, controller, car; records demonstrations |
 | `calibrate.py`, `mustang/calib.py` | Scripted moves that measure speed, delay and turning radius from the camera |
+| `capture.py` | Camera and detection inspection without a window; stores tuned values |
+| `selfcheck.py` | Runs the whole pipeline on a drawn track, no hardware |
+| `sync.py` | Moves recordings and weights between machines through a private repo |
 | `train_bc.py` | Trains the CNN on recorded demonstrations |
 | `train_policy.py` | Trains the MLP in simulation by imitating the planner |
 | `wasd.py`, `car_probe.py`, `ble_scan.py` | Keyboard driving and BLE diagnostics |
@@ -65,12 +68,14 @@ This is a work in progress. What is and is not done:
 
 Windows or macOS, Python 3.11 or newer, a Bluetooth adapter. On macOS the
 terminal needs Bluetooth, Camera and Input Monitoring permission.
+[docs/mac-checklist.md](docs/mac-checklist.md) lists the manual setup.
 
 ```
 python -m venv .venv
-.venv\Scripts\activate                        # macOS: source .venv/bin/activate
+source .venv/bin/activate                     # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python -m pytest tests                        # no hardware needed
+python selfcheck.py                           # whole pipeline on a drawn track, about a minute
 ```
 
 With the car switched on and the phone app closed:
@@ -83,10 +88,16 @@ python wasd.py                                # drive with WASD or arrow keys
 With the webcam mounted over a taped track:
 
 ```
-python drive.py --no-car                      # check perception only
+python capture.py list                        # find the webcam, then: capture.py set --camera N
+python capture.py scale --p1 X,Y --p2 X,Y --metres 1.0
+python capture.py background                  # empty track
+python capture.py check                       # writes an annotated image of what was detected
+python calibrate.py                           # measure speed, delay, turning radius
+python drive.py --controller line
 python drive.py --controller teleop --record data/run1
 python train_bc.py data/run1
 python drive.py --controller nn
+python sync.py -m "run1"                      # send recordings and weights to the other machine
 ```
 
 In simulation:
@@ -105,6 +116,13 @@ in order in a 1.2 x 0.7 m arena without touching anything.
 The planner reached both objects in 39 of 40 random scenes (one timeout, no
 collisions), with a median time of 7.2 simulated seconds. Forty scenes is a
 small sample; a larger evaluation is on the list.
+
+Distilling the planner into the MLP does not work well yet. Over 300 scenes
+per round the planner succeeded in 99%, while the network driving on its own
+reached 73 to 75% after two rounds of DAgger and stopped improving. It agrees
+with the planner's action on only about 55% of states, which is partly
+expected (the planner samples, so its choices are not a clean function of the
+state) and is the thing to fix.
 
 ## Roadmap
 

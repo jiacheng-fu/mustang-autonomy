@@ -1,6 +1,6 @@
 """Train the driving network on recorded demonstrations (behaviour cloning).
 
-    python train_bc.py data/run1 data/run2 --out models/driving_net.pt
+    python train_bc.py data/run1 data/run2 --out data/models/driving_net.pt
 
 Each run directory holds the log.npz written by `drive.py --record`.
 """
@@ -32,7 +32,7 @@ def load(dirs):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+")
-    ap.add_argument("--out", default="models/driving_net.pt")
+    ap.add_argument("--out", default="data/models/driving_net.pt")
     ap.add_argument("--epochs", type=int, default=30)
     args = ap.parse_args()
     torch.manual_seed(0)
@@ -41,7 +41,9 @@ def main():
     order = torch.randperm(len(x))
     split = int(0.9 * len(x))
     train, val = order[:split], order[split:]
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    # NVIDIA GPU on the PC, Apple GPU on the Mac, otherwise CPU. The saved file is the same either way.
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    print(f"training on {device}, {len(x)} samples (mirrored copies included)")
     net = DrivingNet().to(device)
     opt = torch.optim.Adam(net.parameters(), lr=1e-3)
 

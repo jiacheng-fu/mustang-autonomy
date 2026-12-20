@@ -8,7 +8,7 @@ Each move: put the car down in view with room ahead of it, press Space, and it
 runs for a few seconds. The car is stopped early if it gets near the edge of
 the frame or is lost for more than a few ticks. Esc stops everything.
 
-Needs working car detection (vision.find_car) first. Someone has to stand by
+Needs working car detection first (`python capture.py check` finds the car). Someone has to stand by
 to catch the car: it does not follow the track during these moves.
 
 Logs go to data/calib/<move>.npz and the numbers to data/calib/summary.json.
@@ -103,7 +103,18 @@ async def main(args):
     from mustang.camera import Camera
     from mustang.car import Car
     from mustang.keys import down
-    from mustang.vision import perceive
+    from mustang.vision import Colors, load_background, perceive as _perceive
+
+    colors, background = Colors.load(), load_background()
+
+    def perceive(frame):
+        ok = background is not None and background.shape == frame.shape
+        return _perceive(frame, colors, background if ok else None)
+
+    if args.px_per_m is None:
+        args.px_per_m = colors.px_per_m
+    if args.camera is None:
+        args.camera = colors.camera
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -144,14 +155,16 @@ if __name__ == "__main__":
     ap.add_argument("--only", help="comma-separated name prefixes: straight, circle, pulse, step")
     ap.add_argument("--throttles", type=float, nargs="+", default=[0.3, 0.4, 0.5])
     ap.add_argument("--speed", type=float, default=0.5, help="throttle for the turning moves")
-    ap.add_argument("--px-per-m", type=float, help="camera pixels per metre of floor; results stay in pixels if omitted")
+    ap.add_argument("--px-per-m", type=float, help="camera pixels per metre; defaults to vision.json, else results stay in pixels")
     ap.add_argument("--margin", type=int, default=90, help="stop this many pixels from the frame edge")
     ap.add_argument("--lost-limit", type=int, default=5, help="stop after this many frames without the car")
-    ap.add_argument("--camera", type=int, default=0)
+    ap.add_argument("--camera", type=int, help="defaults to the one in vision.json")
     ap.add_argument("--address")
     ap.add_argument("--out", default="data/calib")
     args = ap.parse_args()
     if args.analyze:
-        analyze(args.analyze, args.px_per_m)
+        from mustang.vision import Colors
+
+        analyze(args.analyze, args.px_per_m or Colors.load().px_per_m)
     else:
         asyncio.run(main(args))

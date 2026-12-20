@@ -1,24 +1,54 @@
 """Perception from the overhead camera: tape track, car pose, and the car's-eye view.
 
 Colours are HSV ranges (OpenCV: H 0-179, S and V 0-255). The defaults are
-starting points and need tuning to the room's lighting with tune_colors.py.
+starting points for a hardwood floor and have not been tuned on a real
+camera. `python capture.py check` shows what they find; tuned values are
+saved to vision.json, which is specific to one room and is not committed.
+
+The car carries one marker: a yellow rectangular sticker across the hood,
+long side wheel to wheel. That gives the front of the car. The heading comes
+from where the rest of the car lies relative to it.
 """
-from dataclasses import dataclass, field
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import cv2
 import numpy as np
 
+CONFIG = Path(__file__).parent.parent / "vision.json"
+BACKGROUND = Path(__file__).parent.parent / "data" / "frames" / "background.png"
+
 
 @dataclass
 class Colors:
-    tape: tuple = ((95, 80, 60), (125, 255, 255))     # blue painter's tape
-    front: tuple = ((40, 80, 80), (80, 255, 255))     # green sticker, front of roof
-    rear: tuple = ((140, 80, 80), (170, 255, 255))    # pink sticker, rear of roof
+    tape: tuple = ((95, 80, 60), (125, 255, 255))      # blue painter's tape
+    marker: tuple = ((20, 120, 140), (35, 255, 255))   # yellow hood sticker
+    dark_v: int = 70      # V below this counts as the car's black parts (no-background mode)
+    car_len: float = 55.0  # length of the car in camera pixels (it is about 11 cm long)
+    marker_ahead: float = 0.3  # how far the sticker's centre is ahead of the car's, in car lengths
+    diff: int = 35        # how far a pixel must differ from the empty-track frame to count as changed
+    px_per_m: float | None = None  # camera pixels per metre of floor, once measured
+    camera: int = 0       # which camera is the overhead webcam (capture.py list)
+
+    @classmethod
+    def load(cls, path=CONFIG):
+        """Tuned values from vision.json if it exists, else the defaults."""
+        path = Path(path)
+        return cls(**json.loads(path.read_text())) if path.exists() else cls()
+
+    def save(self, path=CONFIG):
+        Path(path).write_text(json.dumps(asdict(self), indent=2))
+
+
+def load_background(path=BACKGROUND):
+    """The saved frame of the empty track (capture.py background), or None."""
+    return cv2.imread(str(path)) if Path(path).exists() else None
 
 
 @dataclass
 class Pose:
-    x: float        # pixels
+    x: float        # pixels, centre of the car
     y: float
     heading: float  # radians, image coordinates (y points down)
 
@@ -27,21 +57,71 @@ def mask(hsv, rng):
     return cv2.inRange(hsv, np.array(rng[0], np.uint8), np.array(rng[1], np.uint8))
 
 
-def _blob(m, min_area):
-    n, _, stats, centroids = cv2.connectedComponentsWithStats(m)
-    if n < 2:
-        return None
-    i = 1 + int(stats[1:, cv2.CC_STAT_AREA].argmax())
-    return centroids[i] if stats[i, cv2.CC_STAT_AREA] >= min_area else None
+def foreground(frame, background, diff):
+    """Pixels that differ from the empty-track frame: the car, wherever it is."""
+    changed = (cv2.absdiff(frame, background).max(axis=2) > diff).astype(np.uint8) * 255
+    return cv2.morphologyEx(changed, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
 
 
-def find_car(hsv, colors, min_area=12):
-    """Car pose from the two roof stickers, or None if either is not visible."""
-    front, rear = _blob(mask(hsv, colors.front), min_area), _blob(mask(hsv, colors.rear), min_area)
-    if front is None or rear is None:
+def marker_candidates(hsv, colors, fg=None):
+    """Yellow blobs of about the sticker's size, largest first: (centroid, pixel coords)."""
+    m = cv2.morphologyEx(mask(hsv, colors.marker), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))  # the black text leaves gaps
+    if fg is not None:  # the floor can look yellow; the sticker is yellow and was not there before
+        m &= cv2.dilate(fg, np.ones((5, 5), np.uint8))
+    n, labels, stats, centroids = cv2.connectedComponentsWithStats(m)
+    lo, hi = 0.01 * colors.car_len**2, 0.25 * colors.car_len**2
+    out = []
+    for i in sorted(range(1, n), key=lambda i: -stats[i, cv2.CC_STAT_AREA]):
+        if lo <= stats[i, cv2.CC_STAT_AREA] <= hi:
+            ys, xs = np.nonzero(labels == i)
+            out.append((centroids[i], np.column_stack([xs, ys]).astype(float)))
+    return out
+
+
+def _short_axis(points):
+    """Unit vector along the sticker's short side, or None if it is not clearly oblong.
+
+    The sticker's long side runs wheel to wheel, so its short side points along
+    the car. The sign is not known from the sticker alone.
+    """
+    if len(points) < 20:
         return None
-    (fx, fy), (rx, ry) = front, rear
-    return Pose((fx + rx) / 2, (fy + ry) / 2, float(np.arctan2(fy - ry, fx - rx)))
+    vals, vecs = np.linalg.eigh(np.cov((points - points.mean(0)).T))
+    return vecs[:, 0] if vals[1] > 2.0 * max(vals[0], 1e-6) else None
+
+
+def find_car(hsv, colors, frame=None, background=None):
+    """Car pose from the yellow hood sticker, or None.
+
+    The sticker's long side runs wheel to wheel, so its short axis is the car's
+    direction, and the car's body lies on one side of it. The body is whatever
+    changed from the empty-track frame near the sticker; that works with the
+    blue car on the blue tape. With no background frame the body is taken to be
+    the dark pixels near the sticker (black hood, windows, spoiler), which needs
+    a floor clearly lighter than those.
+    """
+    length = colors.car_len
+    fg = foreground(frame, background, colors.diff) if background is not None and frame is not None else None
+    yy, xx = np.ogrid[:hsv.shape[0], :hsv.shape[1]]
+    for (sx, sy), points in marker_candidates(hsv, colors, fg):
+        near = (xx - sx) ** 2 + (yy - sy) ** 2 <= (0.9 * length) ** 2
+        body = near & ((fg > 0) if fg is not None else (hsv[:, :, 2] < colors.dark_v))
+        body[points[:, 1].astype(int), points[:, 0].astype(int)] = False
+        ys, xs = np.nonzero(body)
+        if len(xs) < 0.03 * length**2:
+            continue  # yellow, but nothing car-like next to it
+        back = np.array([sx - xs.mean(), sy - ys.mean()])  # body centroid -> sticker
+        if np.hypot(*back) < 0.08 * length:
+            continue
+        # The sticker's short side gives the direction; the body only says which end is the front.
+        # A sticker too small or blurred to show a clear shape falls back to the body direction.
+        axis = _short_axis(points)
+        direction = back / np.hypot(*back) if axis is None else (axis if axis @ back > 0 else -axis)
+        cx = sx - colors.marker_ahead * length * direction[0]
+        cy = sy - colors.marker_ahead * length * direction[1]
+        return Pose(float(cx), float(cy), float(np.arctan2(direction[1], direction[0])))
+    return None
 
 
 def find_tape(hsv, colors):
@@ -87,8 +167,13 @@ class Scene:
     view: np.ndarray | None = field(default=None)
 
 
-def perceive(frame, colors=Colors()):
+def perceive(frame, colors=None, background=None):
+    """Tape mask, car pose and car's-eye view for one camera frame."""
+    colors = colors or Colors()
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     tape = find_tape(hsv, colors)
-    pose = find_car(hsv, colors)
+    pose = find_car(hsv, colors, frame, background)
+    if pose:
+        # The car's body is blue like the tape. Blank it so it is not read as track.
+        cv2.circle(tape, (int(pose.x), int(pose.y)), int(0.6 * colors.car_len), 0, -1)
     return Scene(pose, tape, car_view(tape, pose) if pose else None)

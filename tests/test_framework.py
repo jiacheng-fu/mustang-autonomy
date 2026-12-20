@@ -1,4 +1,4 @@
-"""Tests that need no hardware: packet format, perception on a synthetic frame, training."""
+"""Tests that need no hardware: packet format, perception on synthetic frames, training."""
 import cv2
 import numpy as np
 import pytest
@@ -8,17 +8,42 @@ from mustang.controllers import DrivingNet, LineFollower
 from mustang.protocol import LIGHT, packet, parse_status
 from mustang.vision import perceive
 
-BLUE, GREEN, PINK = (200, 90, 20), (60, 200, 60), (180, 60, 230)  # BGR
+TAPE, WOOD = (200, 90, 20), (90, 140, 190)  # BGR
+BODY, BLACK, GLASS, YELLOW = (150, 70, 30), (20, 20, 20), (35, 30, 30), (0, 215, 255)
+
+
+def floor(tape_x=None):
+    """Hardwood-coloured floor with sensor noise and an optional vertical strip of blue tape."""
+    rng = np.random.default_rng(0)
+    img = np.clip(np.array(WOOD) + rng.integers(-6, 7, (720, 1280, 3)), 0, 255).astype(np.uint8)
+    if tape_x is not None:
+        cv2.line(img, (tape_x, 0), (tape_x, 719), TAPE, 18)
+    return img
+
+
+def draw_car(img, x, y, heading):
+    """The real car from above, 55 px long: blue body, black hood with a yellow sticker
+    across it, dark windows, black spoiler."""
+    c, s = np.cos(heading), np.sin(heading)
+
+    def box(x0, x1, y0, y1, colour):  # car frame: +x is forward
+        pts = [(x + c * u - s * v, y + s * u + c * v) for u, v in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        cv2.fillConvexPoly(img, np.round(pts).astype(np.int32), colour)
+
+    box(-27, 27, -12, 12, BODY)
+    box(8, 27, -12, 12, BLACK)
+    box(13, 21, -10, 10, YELLOW)
+    box(-10, 6, -9, 9, GLASS)
+    box(-27, -22, -12, 12, BLACK)
+    return img
 
 
 def frame_with_car(x, y, heading, tape_x):
-    """White floor, a vertical strip of blue tape, and a car marked by two stickers."""
-    img = np.full((720, 1280, 3), 235, np.uint8)
-    cv2.line(img, (tape_x, 0), (tape_x, 719), BLUE, 18)
-    for sign, colour in ((1, GREEN), (-1, PINK)):
-        cx, cy = x + sign * 20 * np.cos(heading), y + sign * 20 * np.sin(heading)
-        cv2.circle(img, (int(cx), int(cy)), 8, colour, -1)
-    return img
+    return draw_car(floor(tape_x), x, y, heading)
+
+
+def turn(a, b):
+    return abs(np.angle(np.exp(1j * (a - b))))
 
 
 def test_packet_matches_frames_accepted_by_the_car():
@@ -33,12 +58,34 @@ def test_status_frame():
     assert parse_status(b"\x00") is None
 
 
-@pytest.mark.parametrize("heading", [-np.pi / 2, 0.0, 2.0])
-def test_pose_recovered(heading):
-    scene = perceive(frame_with_car(600, 400, heading, tape_x=100))
+@pytest.mark.parametrize("heading", [-np.pi / 2, 0.0, 2.0, -2.6])
+@pytest.mark.parametrize("use_background", [False, True])
+def test_pose_recovered_from_the_hood_sticker(heading, use_background):
+    scene = perceive(frame_with_car(600, 400, heading, tape_x=100),
+                     background=floor(tape_x=100) if use_background else None)
     assert scene.pose is not None
-    assert abs(scene.pose.x - 600) < 2 and abs(scene.pose.y - 400) < 2
-    assert abs(np.angle(np.exp(1j * (scene.pose.heading - heading)))) < 0.1
+    assert abs(scene.pose.x - 600) < 5 and abs(scene.pose.y - 400) < 5
+    assert turn(scene.pose.heading, heading) < 0.15
+
+
+def test_car_found_while_sitting_on_the_tape():
+    # The body is blue like the tape; subtracting the empty track separates them.
+    scene = perceive(frame_with_car(640, 400, -np.pi / 2, tape_x=640), background=floor(tape_x=640))
+    assert scene.pose is not None and abs(scene.pose.x - 640) < 5
+    assert turn(scene.pose.heading, -np.pi / 2) < 0.15
+
+
+def test_yellow_patch_with_no_car_around_it_is_ignored():
+    img = floor(tape_x=100)
+    cv2.rectangle(img, (500, 300), (520, 308), YELLOW, -1)
+    assert perceive(img).pose is None
+    # A yellow object that was added after the background was taken has no body behind it either.
+    assert perceive(img, background=floor(tape_x=100)).pose is None
+
+
+def test_the_car_is_not_mistaken_for_tape():
+    scene = perceive(frame_with_car(600, 400, 0.0, tape_x=100))
+    assert scene.tape[385:415, 585:615].sum() == 0
 
 
 @pytest.mark.parametrize("offset, expected", [(-60, -1), (0, 0), (60, 1)])
@@ -50,8 +97,7 @@ def test_line_follower_steers_toward_tape(offset, expected):
 
 
 def test_no_car_means_no_motion():
-    img = np.full((720, 1280, 3), 235, np.uint8)
-    assert LineFollower().act(perceive(img)) == (0, 0.0)
+    assert LineFollower().act(perceive(floor(tape_x=640))) == (0, 0.0)
 
 
 def test_driving_net_shapes():
