@@ -5,7 +5,7 @@ import numpy as np
 from mustang import controllers
 from mustang.car import KICK, KICK_REV, KICK_STEP, Car
 from mustang.controllers import Teleop
-from mustang.vision import Background, Colors, Pose, load_background
+from mustang.vision import Background, Colors, Pose, find_car, load_background
 
 
 def test_start_from_rest_kicks_with_wheels_straight():
@@ -90,3 +90,37 @@ def test_the_closest_saved_background_is_picked(tmp_path):
         cv2.imwrite(str(tmp_path / name), scene(v))
     picked = load_background(tmp_path / "background.png", frame=scene(58))
     assert picked[0, 0, 0] == 60
+
+
+def nudged_room(floor, car_at=None):
+    """The room with a car-like thing in it (a sticky note by a chair) that has been
+    nudged a few pixels since the empty-track frame was taken."""
+    f = scene(floor, car_at)
+    cv2.rectangle(f, (274, 136), (334, 164), (90, 90, 90), -1)
+    cv2.rectangle(f, (322, 136), (330, 164), (0, 200, 220), -1)
+    return f
+
+
+def test_yellow_that_was_already_in_the_room_is_not_the_car():
+    colors = Colors(car_len=75.0, diff=18, marker=((20, 120, 140), (35, 255, 255)))
+    empty = scene(20, car_at=(300, 150))  # the room's note, before it was nudged
+    frame = nudged_room(30)
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    assert find_car(hsv, colors, frame, empty) is None
+    frame = nudged_room(30, car_at=(640, 360))
+    pose = find_car(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), colors, frame, empty)
+    assert pose is not None and abs(pose.x - 640) < 30 and abs(pose.y - 360) < 10
+
+
+def test_a_sticker_cut_by_the_frame_edge_is_ignored():
+    colors = Colors(car_len=75.0, diff=18, marker=((20, 120, 140), (35, 255, 255)))
+    frame = scene(20, car_at=(1254, 360))  # sticker runs to x = 1280
+    assert find_car(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), colors, frame, scene(20)) is None
+
+
+def test_lost_car_protection_skips_yellow_that_is_part_of_the_room():
+    colors = Colors(car_len=75.0, diff=18, marker=((20, 120, 140), (35, 255, 255)))
+    bg = Background(scene(20, car_at=(300, 150)), colors)
+    protected = bg.protected(nudged_room(20), None)
+    assert protected[150, 326] == 0
+    assert Background(scene(20), colors).protected(nudged_room(20), None)[150, 326] == 255

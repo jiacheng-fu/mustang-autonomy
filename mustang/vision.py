@@ -98,7 +98,8 @@ class Background:
         self.image = cv2.convertScaleAbs(self.acc)
 
     def protected(self, frame, pose=None):
-        """255 within a car length of the car, or, with no pose, of any sticker-sized yellow blob."""
+        """255 within a car length of the car, or, with no pose, of any sticker-sized yellow blob
+        that is not yellow in the empty-track frame too (that is the room, free to update)."""
         r = max(3, round(self.colors.car_len / 4))
         if pose is not None:
             out = np.zeros((frame.shape[0] // 4, frame.shape[1] // 4), np.uint8)
@@ -106,6 +107,10 @@ class Background:
             return cv2.resize(out, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_NEAREST)
         small = cv2.resize(frame, (frame.shape[1] // 4, frame.shape[0] // 4), interpolation=cv2.INTER_AREA)
         m = mask(cv2.cvtColor(small, cv2.COLOR_BGR2HSV), self.colors.marker)
+        if hasattr(self, "acc"):
+            room = cv2.resize(self.acc, (m.shape[1], m.shape[0]), interpolation=cv2.INTER_AREA)
+            room = mask(cv2.cvtColor(cv2.convertScaleAbs(room), cv2.COLOR_BGR2HSV), self.colors.marker)
+            m &= ~cv2.dilate(room, np.ones((3, 3), np.uint8))
         n, labels, stats, _ = cv2.connectedComponentsWithStats(m)
         lo = self.colors.marker_min * r * r  # the sticker's smallest area, at quarter scale
         out = np.zeros_like(m)
@@ -153,16 +158,34 @@ def foreground(frame, background, diff):
     return cv2.morphologyEx(changed, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
 
 
-def marker_candidates(hsv, colors, fg=None):
-    """Yellow blobs of about the sticker's size, largest first: (centroid, pixel coords)."""
+def scenery(background, colors):
+    """Where the empty-track frame is itself yellow (a sticky note, a lit edge), widened
+    a little for small shifts: yellow there is part of the room, never the sticker."""
+    m = mask(cv2.cvtColor(background, cv2.COLOR_BGR2HSV), colors.marker)
+    return cv2.dilate(m, np.ones((9, 9), np.uint8))
+
+
+def marker_candidates(hsv, colors, fg=None, room=None):
+    """Yellow blobs of about the sticker's size, largest first: (centroid, pixel coords).
+
+    room: scenery() of the empty-track frame, whose yellow is ignored. Blobs cut by the
+    frame's edge are skipped too: a sticker there is mostly out of view, and the room's
+    edge is where most yellow clutter sits.
+    """
     m = cv2.morphologyEx(mask(hsv, colors.marker), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))  # the black text leaves gaps
     if fg is not None:  # the floor can look yellow; the sticker is yellow and was not there before
         m &= cv2.dilate(fg, np.ones((5, 5), np.uint8))
+    if room is not None:
+        m &= ~room
     n, labels, stats, centroids = cv2.connectedComponentsWithStats(m)
     lo, hi = colors.marker_min * colors.car_len**2, 0.25 * colors.car_len**2
+    h, w = m.shape
     out = []
     for i in sorted(range(1, n), key=lambda i: -stats[i, cv2.CC_STAT_AREA]):
+        x, y, bw, bh = (stats[i, k] for k in (cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT))
+        if x == 0 or y == 0 or x + bw == w or y + bh == h:
+            continue
         if lo <= stats[i, cv2.CC_STAT_AREA] <= hi:
             ys, xs = np.nonzero(labels == i)
             out.append((centroids[i], np.column_stack([xs, ys]).astype(float)))
@@ -229,8 +252,9 @@ def find_car(hsv, colors, frame=None, background=None):
     """
     length = colors.car_len
     fg = foreground(frame, background, colors.diff) if background is not None and frame is not None else None
+    room = scenery(background, colors) if fg is not None else None
     yy, xx = np.ogrid[:hsv.shape[0], :hsv.shape[1]]
-    for (sx, sy), points in marker_candidates(hsv, colors, fg):
+    for (sx, sy), points in marker_candidates(hsv, colors, fg, room):
         near = (xx - sx) ** 2 + (yy - sy) ** 2 <= (0.9 * length) ** 2
         body = near & ((fg > 0) if fg is not None else (hsv[:, :, 2] < colors.dark_v))
         body[points[:, 1].astype(int), points[:, 0].astype(int)] = False

@@ -37,7 +37,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from mustang.vision import BACKGROUND, Colors, foreground, load_background, marker_candidates, mask, perceive
+from mustang.vision import BACKGROUND, Colors, foreground, load_background, marker_candidates, mask, perceive, scenery
 
 FRAMES = BACKGROUND.parent
 
@@ -131,7 +131,7 @@ def cmd_check(args, colors):
           + (f", {(fg > 0).mean():.2%} of the frame differs from it" if fg is not None else ""))
     print(f"tape: {(scene.tape > 0).mean():.2%} of the frame")
     raw = int((mask(hsv, colors.marker) > 0).sum())
-    cands = marker_candidates(hsv, colors, fg)
+    cands = marker_candidates(hsv, colors, fg, scenery(background, colors) if fg is not None else None)
     lo, hi = colors.marker_min * colors.car_len**2, 0.25 * colors.car_len**2
     print(f"yellow: {raw} px in range; {len(cands)} blob(s) of sticker size ({lo:.0f} to {hi:.0f} px)")
     for (cx, cy), pts in cands:
