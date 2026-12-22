@@ -18,8 +18,12 @@ def goal_error(xy, target):
 
 
 class SamplingMPC:
-    def __init__(self, params, world, samples=512, blocks=8, block_len=5,
+    def __init__(self, params, world, samples=512, blocks=8, block_len=None,
                  temperature=0.3, seed=0):
+        if block_len is None:
+            # Look ahead about twice the time the car takes to pick up speed, and at least 1.6 s:
+            # the fitted car (1.5 s to speed up) barely moves within the old 1.6 s horizon.
+            block_len = max(5, round(max(1.6, 2.0 * params.tau_v) / (blocks * params.dt)))
         self.p, self.world = params, world
         self.K, self.B, self.L = samples, blocks, block_len
         self.temperature = temperature

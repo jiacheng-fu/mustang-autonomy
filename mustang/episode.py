@@ -5,7 +5,7 @@ from .planner import SamplingMPC, goal_error
 from .policy import features
 from .sim import STOP, CarParams, Plant
 
-TIMEOUT_S = 30.0
+TIMEOUT_S = 60.0  # the real car is slow to pick up speed: two targets can take 50 s
 
 
 def run_episode(world, start, targets, params=CarParams(), policy=None, seed=0,

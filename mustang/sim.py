@@ -1,9 +1,12 @@
 """Kinematic simulator for the car: three-position steering, speed lag, actuation delay.
 
-Parameters are initial estimates, not yet identified from real driving logs.
+CarParams() holds the first guesses. CarParams.fitted() holds values fitted to
+real driving by fit_sim.py, once it has been run (data/calib/sim_fit.json).
 """
+import json
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -16,6 +19,15 @@ class CarParams:
     turn_radius: float = 0.25  # at full lock (m); steering has no in-between
     delay_ticks: int = 3       # camera + BLE latency, in control periods
     radius: float = 0.06       # collision radius of the car (m)
+    coast: float | None = None  # deceleration with the throttle off (m/s^2); None: same lag as speeding up
+
+    @classmethod
+    def fitted(cls, path=Path(__file__).parent.parent / "data" / "calib" / "sim_fit.json"):
+        """Values fitted to real driving by fit_sim.py, or the guesses if it has not been run."""
+        path = Path(path)
+        if not path.exists():
+            return cls()
+        return cls(**json.loads(path.read_text())["car_params"])
 
 
 # Discrete action set: index -> (steer, drive). Steering is left/centre/right only.
@@ -28,7 +40,11 @@ STOP = 6
 def step(state, action, p):
     """Advance state(s) [..., 4] = x, y, heading, speed by one tick."""
     x, y, th, v = np.moveaxis(state, -1, 0)
-    v = v + (DRIVE[action] * p.v_max - v) * (p.dt / p.tau_v)
+    drive = DRIVE[action]
+    v_next = v + (drive * p.v_max - v) * (p.dt / p.tau_v)
+    if p.coast is not None:  # the real car rolls to a stop at a steady deceleration
+        v_next = np.where(drive == 0, np.sign(v) * np.maximum(0.0, np.abs(v) - p.coast * p.dt), v_next)
+    v = v_next
     th = th + v / p.turn_radius * STEER[action] * p.dt
     x = x + v * np.cos(th) * p.dt
     y = y + v * np.sin(th) * p.dt
