@@ -5,3 +5,4 @@ scan_*.json
 models/
 data/
 vision.json
+arena.json
