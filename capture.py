@@ -12,12 +12,18 @@ works over a terminal and the images can be opened afterwards.
                                             # HSV values around a pixel, for setting colour ranges
     python capture.py scale --p1 100,400 --p2 900,400 --metres 1.0
                                             # two points a known distance apart -> pixels per metre
+    python capture.py carscale              # scale, camera height and tilt from the car's own size:
+                                            # put the car somewhere off the tape and run it; repeat
+                                            # at the centre and near each corner (5+ spots).
+                                            # --reset starts over; --car-length-mm if measured
     python capture.py set --camera 1 --tape 95,80,60:125,255,255 --marker 20,120,140:35,255,255
                                             # store tuned values in vision.json (also --car-len,
                                             # --dark-v, --diff, --marker-ahead, --px-per-m)
 
-Typical order: list, set --camera, frame, scale, background, then check with
-the car in view and adjust with probe and set until it is found reliably.
+Typical order: list, set --camera, frame, background, carscale at several
+spots, then check with the car in view and adjust with probe and set until it
+is found reliably. `scale` is the alternative to carscale when a tape measure
+is in view; it gives a more exact scale but no camera height or tilt.
 """
 import argparse
 import sys
@@ -164,6 +170,63 @@ def cmd_scale(args, colors):
         print("The car is small in the frame. Heading gets noisy below about 30 px; move the camera closer if you can.")
 
 
+def cmd_carscale(args, colors):
+    import json
+
+    from mustang import camcal
+
+    shots_file = FRAMES.parent / "calib" / "camera_shots.json"
+    if args.reset and shots_file.exists():
+        shots_file.unlink()
+        print("cleared earlier shots")
+    background = load_background()
+    if background is None:
+        sys.exit("No empty-track frame yet. Clear the track and run: python capture.py background")
+    frame = source(args, colors)
+    if background.shape != frame.shape:
+        sys.exit("The empty-track frame is a different size from the camera frame. Retake it.")
+    length_m = (args.car_length_mm or camcal.CAR_LENGTH_M * 1000) / 1000
+    fov = args.fov or camcal.FOV_DIAG_DEG
+    shot = camcal.measure_car(frame, background, colors)
+    if shot is None:
+        sys.exit("Car not found. It must be fully in view, off the tape, with the yellow sticker visible. "
+                 "If it is, the yellow range needs tuning first (capture.py probe on the sticker).")
+    print(f"car at ({shot['x']:.0f}, {shot['y']:.0f}): {shot['length_px']:.1f} x {shot['width_px']:.1f} px")
+    if not camcal.plausible(shot, length_m) and not args.force:
+        sys.exit(f"That outline is not car-shaped (the car is about {length_m / camcal.CAR_WIDTH_M:.1f} times longer "
+                 "than wide). A shadow, the tape or a hand is probably joined to it. Move the car and retry, "
+                 "or pass --force. Not added.")
+    shots = json.loads(shots_file.read_text()) if shots_file.exists() else []
+    shots.append(shot)
+    shots_file.parent.mkdir(parents=True, exist_ok=True)
+    shots_file.write_text(json.dumps(shots, indent=1))
+
+    r = camcal.fit(shots, frame.shape, length_m, fov)
+    colors.px_per_m, colors.car_len = round(r["px_per_m"], 1), round(r["car_len_px"], 1)
+    colors.cam_height_m, colors.cam_tilt_deg = round(r["cam_height_m"], 3), r["tilt_deg"] and round(r["tilt_deg"], 1)
+    colors.save()
+    (shots_file.parent / "camera.json").write_text(json.dumps({**r, "image": list(frame.shape[1::-1]), "shots_px": shots}, indent=1))
+
+    print(f"{len(shots)} shot(s), assuming the car is {length_m * 1000:.0f} mm long and the lens sees {fov:.0f} degrees corner to corner")
+    print(f"  scale at the centre: {r['px_per_m']:.0f} px per metre  (the car is {r['car_len_px']:.0f} px long)")
+    print(f"  camera height: {r['cam_height_m']:.2f} m above the floor")
+    if r["tilt_deg"] is None:
+        print("  tilt: not measured yet. Add shots at the centre and near each corner (4 or more, spread out).")
+    else:
+        side = ["right", "bottom", "left", "top"][int(((r["near_side_deg"] + 45) % 360) // 90)]
+        print(f"  tilt: {r['tilt_deg']:.1f} degrees from straight down; the floor is nearest the camera toward the {side} "
+              f"of the image; scale differs by {r['scale_variation']:.0%} across the frame")
+        if r["tilt_deg"] > 5:
+            print(f"  That is a lot. The driving code assumes one scale everywhere, so aim the camera more toward "
+                  f"the {side} of the image, retake the background, and redo this with --reset.")
+    if r["scatter"] is not None:
+        print(f"  shots disagree by {r['scatter']:.1%}" + ("" if r["scatter"] < 0.04 else
+              ". That is high: one of them probably caught a shadow. Use --reset and repeat."))
+    if r["car_len_px"] < 30:
+        print("  The car is small in the frame. Heading gets noisy below about 30 px; lower the camera if you can.")
+    print("saved to vision.json and data/calib/camera.json")
+
+
 def cmd_set(args, colors):
     def rng(text):
         lo, hi = text.split(":")
@@ -172,7 +235,7 @@ def cmd_set(args, colors):
     for name in ("tape", "marker"):
         if getattr(args, name):
             setattr(colors, name, rng(getattr(args, name)))
-    for name in ("camera", "car_len", "dark_v", "diff", "marker_ahead", "px_per_m"):
+    for name in ("camera", "car_len", "dark_v", "diff", "marker_ahead", "px_per_m"):  # noqa: the simple numeric fields
         if getattr(args, name) is not None:
             setattr(colors, name, getattr(args, name))
     colors.save()
@@ -181,13 +244,17 @@ def cmd_set(args, colors):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["list", "frame", "background", "check", "probe", "scale", "set"])
+    ap.add_argument("command", choices=["list", "frame", "background", "check", "probe", "scale", "carscale", "set"])
     ap.add_argument("--image", help="use a saved image instead of the live camera")
     ap.add_argument("--name", help="file name for `frame`")
     ap.add_argument("--no-background", action="store_true")
     ap.add_argument("--at", help="x,y for `probe`")
     ap.add_argument("--size", type=int, default=4, help="half-width of the probe patch")
     ap.add_argument("--p1"), ap.add_argument("--p2"), ap.add_argument("--metres", type=float)
+    ap.add_argument("--reset", action="store_true", help="carscale: forget earlier shots")
+    ap.add_argument("--force", action="store_true", help="carscale: keep a shot that does not look car-shaped")
+    ap.add_argument("--car-length-mm", type=float, help="carscale: the car's length measured with a ruler")
+    ap.add_argument("--fov", type=float, help="carscale: lens field of view, degrees corner to corner (default 55, Logitech C270)")
     ap.add_argument("--tape"), ap.add_argument("--marker")
     ap.add_argument("--camera", type=int), ap.add_argument("--car-len", type=float)
     ap.add_argument("--dark-v", type=int), ap.add_argument("--diff", type=int)

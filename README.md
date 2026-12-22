@@ -26,6 +26,7 @@ This is a work in progress. What is and is not done:
 | Keyboard driving from the PC (`wasd.py`) | Done, verified on the car |
 | Perception: tape track, car pose from a yellow hood sticker, car's-eye view | Implemented; tested on synthetic frames, not yet on the real camera |
 | Line-following controller | Implemented; unit-tested, not yet run on the car |
+| Camera calibration from the car's outline (scale, height, tilt) | Implemented; tested against a simulated camera, not yet on the real one |
 | Calibration moves (speed, delay, turning radius) | Implemented; unit-tested on synthetic tracks, not yet run on the car |
 | Demonstration recording and CNN behaviour cloning | Implemented; works end to end on a drawn track, no real data collected yet |
 | Simulator and sampling-based MPC planner | Working in simulation |
@@ -58,6 +59,7 @@ This is a work in progress. What is and is not done:
 | `drive.py` | Main loop: camera, perception, controller, car; records demonstrations |
 | `calibrate.py`, `mustang/calib.py` | Scripted moves that measure speed, delay and turning radius from the camera |
 | `capture.py` | Camera and detection inspection without a window; stores tuned values |
+| `mustang/camcal.py` | Camera scale, height and tilt from the car's known size |
 | `selfcheck.py` | Runs the whole pipeline on a drawn track, no hardware |
 | `sync.py` | Moves recordings and weights between machines through a private repo |
 | `train_bc.py` | Trains the CNN on recorded demonstrations |
@@ -89,8 +91,8 @@ With the webcam mounted over a taped track:
 
 ```
 python capture.py list                        # find the webcam, then: capture.py set --camera N
-python capture.py scale --p1 X,Y --p2 X,Y --metres 1.0
 python capture.py background                  # empty track
+python capture.py carscale                    # scale, camera height and tilt from the car's size; repeat at 5+ spots
 python capture.py check                       # writes an annotated image of what was detected
 python calibrate.py                           # measure speed, delay, turning radius
 python drive.py --controller line

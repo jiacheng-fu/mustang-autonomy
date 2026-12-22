@@ -30,6 +30,9 @@ class Colors:
     diff: int = 35        # how far a pixel must differ from the empty-track frame to count as changed
     px_per_m: float | None = None  # camera pixels per metre of floor, once measured
     camera: int = 0       # which camera is the overhead webcam (capture.py list)
+    cam_height_m: float | None = None  # camera above the floor, from capture.py carscale
+    cam_tilt_deg: float | None = None  # how far the camera is from looking straight down
+    marker_height_m: float = 0.022     # the hood sticker's height above the floor
 
     @classmethod
     def load(cls, path=CONFIG):
@@ -118,6 +121,11 @@ def find_car(hsv, colors, frame=None, background=None):
         # A sticker too small or blurred to show a clear shape falls back to the body direction.
         axis = _short_axis(points)
         direction = back / np.hypot(*back) if axis is None else (axis if axis @ back > 0 else -axis)
+        if colors.cam_height_m:
+            # The sticker is above the floor, so it appears pushed away from the point under
+            # the camera. Pull it back to where the car actually stands on the floor.
+            k = colors.marker_height_m / colors.cam_height_m
+            sx, sy = sx - k * (sx - hsv.shape[1] / 2), sy - k * (sy - hsv.shape[0] / 2)
         cx = sx - colors.marker_ahead * length * direction[0]
         cy = sy - colors.marker_ahead * length * direction[1]
         return Pose(float(cx), float(cy), float(np.arctan2(direction[1], direction[0])))

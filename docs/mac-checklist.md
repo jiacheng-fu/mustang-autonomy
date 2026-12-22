@@ -8,7 +8,9 @@ Everything a person has to do by hand at the Mac.
 - The webcam and something to hold it high and pointing straight down
   (the higher and more square-on, the better).
 - Blue painter's tape.
-- A tape measure or ruler, to lay on the floor once for scale.
+- A ruler. Measure the car's length once (bumper to bumper, in mm) and pass
+  it as `--car-length-mm` to `capture.py carscale`; the camera is calibrated
+  from the car's size. Nominal is 116 mm.
 - A lamp, if the room is dim. Blurry frames are the most likely problem and
   more light is the only fix.
 
@@ -43,8 +45,10 @@ Everything a person has to do by hand at the Mac.
 ## When you will be needed
 
 - To switch the car on and confirm the headlights blink.
-- To lay the tape measure in view once, and to clear the track for the
-  empty-track picture.
+- To clear the track for the empty-track picture.
+- To put the car down at about five spots (centre and near each corner, off
+  the tape) while the camera's scale, height and tilt are measured, and to
+  check which Logitech webcam model it is.
 - To hold the car with its wheels off the floor the first time each driving
   script runs, while the stop keys are tested.
 - To place the car and catch it during calibration. It drives short straight

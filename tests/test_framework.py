@@ -21,10 +21,10 @@ def floor(tape_x=None):
     return img
 
 
-def draw_car(img, x, y, heading):
-    """The real car from above, 55 px long: blue body, black hood with a yellow sticker
-    across it, dark windows, black spoiler."""
-    c, s = np.cos(heading), np.sin(heading)
+def draw_car(img, x, y, heading, scale=1.0):
+    """The real car from above, 55 px long at scale 1: blue body, black hood with a yellow
+    sticker across it, dark windows, black spoiler."""
+    c, s = np.cos(heading) * scale, np.sin(heading) * scale
 
     def box(x0, x1, y0, y1, colour):  # car frame: +x is forward
         pts = [(x + c * u - s * v, y + s * u + c * v) for u, v in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
