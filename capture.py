@@ -1,7 +1,10 @@
-"""Look at what the camera and the detector see, without opening a window.
+"""Look at what the camera and the detector see.
 
-Every command writes an image under data/frames/ and prints numbers, so it
-works over a terminal and the images can be opened afterwards.
+Every command but `live` writes an image under data/frames/ and prints
+numbers, so it works over a terminal and the images can be opened afterwards.
+
+    python capture.py live                  # live window: detection, allowed area, where to tape
+    python capture.py guide                 # save the tape guide as data/frames/tape_guide.jpg
 
     python capture.py list                  # one frame from each camera, to find the webcam
     python capture.py frame                 # save a frame; prints size, brightness, sharpness
@@ -227,6 +230,133 @@ def cmd_carscale(args, colors):
     print("saved to vision.json and data/calib/camera.json")
 
 
+def turning_radius_px():
+    """Full-lock turning radius in camera pixels, as autocal.py last measured it, else None."""
+    import json
+    state = BACKGROUND.parent.parent / "calib" / "autocal_state.json"
+    if state.exists():
+        r = json.loads(state.read_text()).get("radii_px", {})
+        if r:
+            return float(max(r.values()))
+    return None
+
+
+def draw_guide(img, arena, guide, colors):
+    """The allowed area (green) and the loop to lay the tape along (cyan), with notes."""
+    cv2.polylines(img, [arena.polygon], True, (0, 160, 0), 1)
+    lines = []
+    if guide:
+        cx, cy, a, b = guide
+        cv2.ellipse(img, (int(cx), int(cy)), (int(a), int(b)), 0, 0, 360, (255, 255, 0), 3)
+        bend = min(a, b) ** 2 / max(a, b)
+        lines.append(f"tape guide: centre ({cx:.0f}, {cy:.0f}), {2 * a:.0f} x {2 * b:.0f} px")
+        r = turning_radius_px()
+        if r:
+            lines.append(f"tightest bend {bend:.0f} px = {bend / r:.1f}x the car's turning radius ({r:.0f} px)")
+        if colors.px_per_m:
+            lines.append(f"about {2 * a / colors.px_per_m * 100:.0f} cm across at the provisional scale")
+    else:
+        lines.append("no room for a tape loop in the allowed area")
+    return lines
+
+
+def text(img, s, y, colour=(255, 255, 255)):
+    cv2.putText(img, s, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
+    cv2.putText(img, s, (12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, colour, 1, cv2.LINE_AA)
+
+
+def fitted_tape(frame, colors):
+    """The tape seen, as an ellipse ((cx, cy), (w, h), angle), or None."""
+    tape = mask(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), colors.tape)
+    tape = cv2.morphologyEx(tape, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    contours, _ = cv2.findContours(tape, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    h, w = frame.shape[:2]
+    contours = [c for c in contours if cv2.contourArea(c) > 0.002 * w * h or cv2.arcLength(c, True) > 0.3 * w]
+    if not contours:
+        return tape, None
+    pts = np.vstack(contours)
+    return tape, (cv2.fitEllipse(pts) if len(pts) >= 5 else None)
+
+
+def cmd_guide(args, colors):
+    from mustang.arena import Arena
+    frame = source(args, colors)
+    arena = Arena.load(size=(frame.shape[1], frame.shape[0]))
+    out = np.clip(frame.astype(np.float32) * (100.0 / max(frame.mean(), 1.0)), 0, 255).astype(np.uint8)
+    lines = draw_guide(out, arena, arena.tape_guide(), colors)
+    for i, s in enumerate(lines):
+        text(out, s, 26 + 24 * i)
+        print(s)
+    print(f"-> {save('tape_guide.jpg', out)} (brightened; cyan: lay the tape roughly along it, "
+          f"any smooth loop of about that size inside the green line works)")
+
+
+def cmd_live(args, colors):
+    """A window with the camera, what is detected, the allowed area and the tape guide.
+    Keys: t tape pixels, g guide, b brighten, s save a snapshot, q or Esc quit."""
+    from mustang.arena import Arena
+    from mustang.camera import Camera
+    from mustang.vision import Background
+    cam = Camera(colors.camera)
+    cam.settle()
+    first = cam.read()[0]
+    saved = load_background(frame=first)
+    bg = Background(saved, colors, frame=first) if saved is not None else None
+    arena = Arena.load(size=(first.shape[1], first.shape[0]))
+    guide = arena.tape_guide()
+    show = {"t": False, "g": True, "b": True}
+    seen, last = [], 0.0
+    win = "camera - t tape, g guide, b brighten, s snapshot, q quit"
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(win, 1280, 720)
+    try:
+        while True:
+            frame, stamp = cam.read()
+            if stamp == last:
+                if (cv2.waitKey(5) & 0xFF) in (27, ord("q")):
+                    break
+                continue
+            last = stamp
+            pose = perceive(frame, colors, bg.image if bg is not None else None).pose
+            if bg is not None:
+                bg.update(frame, pose)
+            seen = (seen + [pose is not None])[-90:]
+            out = frame
+            if show["b"]:
+                out = np.clip(frame.astype(np.float32) * (100.0 / max(frame.mean(), 1.0)), 0, 255).astype(np.uint8)
+            else:
+                out = frame.copy()
+            lines = [f"brightness {frame.mean():.0f}/255   car found in {np.mean(seen):.0%} of the last "
+                     f"{len(seen)} frames" + (f"   view changed {bg.changed:.0%}" if bg is not None else "")]
+            if show["g"]:
+                lines += draw_guide(out, arena, guide, colors)
+            tape, fit = fitted_tape(frame, colors)
+            if show["t"]:
+                out[tape > 0] = (0.5 * out[tape > 0] + (127, 0, 127)).astype(np.uint8)
+                lines.append("tape: " + (f"loop centre ({fit[0][0]:.0f}, {fit[0][1]:.0f}), "
+                                         f"{fit[1][0]:.0f} x {fit[1][1]:.0f} px" if fit else "none found"))
+            if fit and show["t"]:
+                cv2.ellipse(out, fit, (255, 0, 255), 2)
+            if pose:
+                L = colors.car_len
+                tip = (int(pose.x + L * np.cos(pose.heading)), int(pose.y + L * np.sin(pose.heading)))
+                cv2.circle(out, (int(pose.x), int(pose.y)), int(0.6 * L), (0, 255, 0), 2)
+                cv2.arrowedLine(out, (int(pose.x), int(pose.y)), tip, (0, 0, 255), 3, tipLength=0.3)
+            for i, s in enumerate(lines):
+                text(out, s, 26 + 24 * i)
+            cv2.imshow(win, out)
+            key = cv2.waitKey(1) & 0xFF
+            if key in (27, ord("q")):
+                break
+            if chr(key) in show:
+                show[chr(key)] = not show[chr(key)]
+            if key == ord("s"):
+                print(f"-> {save(time.strftime('live_%Y%m%d_%H%M%S.jpg'), frame)}")
+    finally:
+        cam.close()
+        cv2.destroyAllWindows()
+
+
 def cmd_set(args, colors):
     def rng(text):
         lo, hi = text.split(":")
@@ -244,7 +374,8 @@ def cmd_set(args, colors):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["list", "frame", "background", "check", "probe", "scale", "carscale", "set"])
+    ap.add_argument("command", choices=["live", "guide", "list", "frame", "background", "check", "probe", "scale",
+                                        "carscale", "set"])
     ap.add_argument("--image", help="use a saved image instead of the live camera")
     ap.add_argument("--name", help="file name for `frame`")
     ap.add_argument("--no-background", action="store_true")

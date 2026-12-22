@@ -88,6 +88,36 @@ class Arena:
         first = np.where(bad.any(axis=1), bad.argmax(axis=1), bad.shape[1] - 1)
         return s[0][first]
 
+    def tape_guide(self, margin=40.0, step=20):
+        """Where to lay the tape: (cx, cy, a, b), the axis-aligned ellipse inside the allowed
+        area and `margin` px clear of its edge whose tightest bend (radius b^2/a) is gentlest.
+        In image pixels: under a tilted camera a floor circle looks a little egg-shaped, which
+        is close enough for a guide."""
+        t = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+        c, s = np.cos(t), np.sin(t)
+        best, best_r = None, 0.0
+        ys, xs = np.nonzero(self._room > margin)
+        if not len(xs):
+            return None
+        for cy in range(int(ys.min()), int(ys.max()) + 1, step):
+            for cx in range(int(xs.min()), int(xs.max()) + 1, step):
+                # The ellipse holds a disc of its minor radius, which bounds its tightest bend.
+                if self._room[cy, cx] - margin <= best_r:
+                    continue
+                for k in (0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.4):  # b / a
+                    lo, hi = 0.0, 800.0
+                    for _ in range(9):
+                        a = (lo + hi) / 2
+                        if self.room(cx + a * c, cy + a * k * s).min() >= margin:
+                            lo = a
+                        else:
+                            hi = a
+                    a, b = lo, lo * k
+                    bend = min(a, b) ** 2 / max(a, b) if a > 0 else 0.0
+                    if bend > best_r:
+                        best, best_r = (cx, cy, a, b), bend
+        return best
+
     def draw(self, frame, gain=1.0):
         """The frame with the allowed area and its roomiest point drawn on it."""
         img = np.clip(frame.astype(np.float32) * gain, 0, 255).astype(np.uint8)
