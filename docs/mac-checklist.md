@@ -16,8 +16,12 @@ Everything a person has to do by hand at the Mac.
 
 ## Set up the track
 
-1. Tape the circle. Make it as large as fits in the camera's view with a
-   hand's width of floor visible outside it all the way round.
+1. Tape the loop along the guide: `python capture.py guide` saves it as
+   `data/frames/tape_guide.jpg`, and `python capture.py live` shows it over
+   the camera. It is the gentlest loop that fits inside the area the car is
+   allowed in; any smooth loop of about that size works. Measure its width
+   across the floor once taped: a known size makes it a calibration target
+   for the camera.
 2. Mount the webcam so the whole circle is in frame. Once it is placed, do not
    move it: detection is tuned to that exact view.
 3. Keep the yellow sticker on the hood, long side wheel to wheel.
@@ -44,16 +48,14 @@ Everything a person has to do by hand at the Mac.
 
 ## When you will be needed
 
-- To switch the car on and confirm the headlights blink.
-- To clear the track for the empty-track picture.
-- To put the car down at about five spots (centre and near each corner, off
-  the tape) while the camera's scale, height and tilt are measured, and to
-  check which Logitech webcam model it is.
-- To hold the car with its wheels off the floor the first time each driving
-  script runs, while the stop keys are tested.
-- To place the car and catch it during calibration. It drives short straight
-  runs and circles on its own and stops near the edge of the camera's view.
-- To drive laps with the keyboard for the recording, both directions.
+- To switch the car on and put it down in view.
+- To tape the loop (see above).
+- To drive laps with the arrow keys for the recording, both directions.
+
+Everything else runs unattended with the camera watching: the empty-track
+frame keeps itself up to date, `autocal.py` positions the car for each
+calibration move and keeps it inside the allowed area, and the stop on Ctrl+C
+is checked with the car on the floor rather than held.
 
 ## Before you leave the Mac
 
