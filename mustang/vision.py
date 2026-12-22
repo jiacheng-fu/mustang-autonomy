@@ -51,9 +51,89 @@ class Colors:
         Path(path).write_text(json.dumps(asdict(self), indent=2))
 
 
-def load_background(path=BACKGROUND):
-    """The saved frame of the empty track (capture.py background), or None."""
-    return cv2.imread(str(path)) if Path(path).exists() else None
+def load_background(path=BACKGROUND, frame=None):
+    """The saved frame of the empty track (capture.py background), or None.
+
+    Given a live frame, returns whichever saved frame beside it (background*.png:
+    one for daylight, one for the lamp at night, ...) matches it best."""
+    path = Path(path)
+    if frame is None:
+        return cv2.imread(str(path)) if path.exists() else None
+    best, best_score = None, 2.0
+    for p in sorted(path.parent.glob(f"{path.stem}*{path.suffix}")):
+        image = cv2.imread(str(p))
+        if image is None or image.shape != frame.shape:
+            continue
+        score = float((cv2.absdiff(image[::4, ::4], frame[::4, ::4]).max(axis=2) > 18).mean())
+        if score < best_score:
+            best, best_score = image, score
+    return best
+
+
+class Background:
+    """The empty-track frame, kept current while the camera runs.
+
+    A saved frame goes stale as the light changes (sun, clouds, day and night) and
+    as the camera's auto-exposure drifts. Every few frames, pixels that look like
+    the floor blend slowly towards the live frame, and pixels that have looked
+    different for `absorb_s` seconds are replaced outright (a lamp switched on, a
+    bag put down, a person who walked off). Nothing near the car is touched; while
+    the car is not recognised, nothing near anything yellow either (it may be the
+    sticker), so a parked car never fades into the floor.
+
+    Given the first live frame, it starts from that frame everywhere except around
+    yellow things, so the saved frame only matters for the floor under the car,
+    and only until the car has moved off it.
+    """
+
+    def __init__(self, image, colors, frame=None, rate=0.05, every=10, absorb_s=8.0, fps=30.0):
+        self.colors, self.rate, self.every = colors, rate, every
+        self.absorb = max(1, round(absorb_s * fps / every))
+        self.acc = image.astype(np.float32)
+        self.count = np.zeros(image.shape[:2], np.uint16)
+        self.n, self.changed = 0, 0.0
+        if frame is not None:
+            free = self.protected(frame) == 0
+            self.acc[free] = frame[free]
+        self.image = cv2.convertScaleAbs(self.acc)
+
+    def protected(self, frame, pose=None):
+        """255 within a car length of the car, or, with no pose, of any sticker-sized yellow blob."""
+        r = max(3, round(self.colors.car_len / 4))
+        if pose is not None:
+            out = np.zeros((frame.shape[0] // 4, frame.shape[1] // 4), np.uint8)
+            cv2.circle(out, (int(pose.x / 4), int(pose.y / 4)), r, 255, -1)
+            return cv2.resize(out, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_NEAREST)
+        small = cv2.resize(frame, (frame.shape[1] // 4, frame.shape[0] // 4), interpolation=cv2.INTER_AREA)
+        m = mask(cv2.cvtColor(small, cv2.COLOR_BGR2HSV), self.colors.marker)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(m)
+        lo = self.colors.marker_min * r * r  # the sticker's smallest area, at quarter scale
+        out = np.zeros_like(m)
+        for i in range(1, n):
+            if stats[i, cv2.CC_STAT_AREA] >= lo:
+                x = stats[i, cv2.CC_STAT_LEFT] + stats[i, cv2.CC_STAT_WIDTH] // 2
+                y = stats[i, cv2.CC_STAT_TOP] + stats[i, cv2.CC_STAT_HEIGHT] // 2
+                cv2.circle(out, (int(x), int(y)), r + max(stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]) // 2, 255, -1)
+        return cv2.resize(out, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_NEAREST)
+
+    def update(self, frame, pose=None):
+        """Call with every frame and the car's pose if it was found."""
+        self.n += 1
+        if self.n % self.every:
+            return
+        diff = cv2.absdiff(frame, self.image).max(axis=2) > self.colors.diff
+        free = self.protected(frame, pose) == 0
+        self.changed = float(diff[free].mean()) if free.any() else 0.0
+        same = cv2.erode((~diff).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool) & free
+        cv2.accumulateWeighted(frame, self.acc, self.rate, mask=same.astype(np.uint8))
+        stuck = diff & free
+        self.count *= stuck
+        self.count += stuck
+        swap = self.count >= self.absorb
+        if swap.any():
+            self.acc[swap] = frame[swap]
+            self.count[swap] = 0
+        self.image = cv2.convertScaleAbs(self.acc)
 
 
 @dataclass

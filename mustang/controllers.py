@@ -11,14 +11,18 @@ from .vision import lookahead_error
 
 
 class Teleop:
-    """WASD / arrow keys. Used for manual driving and for recording demonstrations."""
+    """Arrow keys, and WASD too with letters=True. Used for manual driving and for recording
+    demonstrations. Arrows only by default, so typing elsewhere does not drive the car."""
 
-    def __init__(self, speed=0.5):
+    def __init__(self, speed=0.5, letters=False):
         self.speed = speed
+        self.keys = {k: (k, l) if letters else (k,) for k, l in
+                     (("up", "w"), ("down", "s"), ("left", "a"), ("right", "d"))}
 
     def act(self, scene):
-        steer = down("d", "right") - down("a", "left")
-        return steer, self.speed * (down("w", "up") - down("s", "down"))
+        k = self.keys
+        steer = down(*k["right"]) - down(*k["left"])
+        return steer, self.speed * (down(*k["up"]) - down(*k["down"]))
 
 
 class LineFollower:

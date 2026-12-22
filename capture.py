@@ -39,8 +39,8 @@ from mustang.vision import BACKGROUND, Colors, foreground, load_background, mark
 FRAMES = BACKGROUND.parent
 
 
-def grab(index, count=1, warmup=1.0):
-    """`count` frames from a camera, after letting exposure settle."""
+def grab(index, count=1):
+    """`count` frames from a camera, after its auto-exposure has settled."""
     from mustang.camera import Camera
 
     cam = Camera(index)
@@ -50,7 +50,7 @@ def grab(index, count=1, warmup=1.0):
             if time.time() > deadline:
                 sys.exit(f"camera {index} opened but gave no frames")
             time.sleep(0.05)
-        time.sleep(warmup)
+        cam.settle()
         frames = []
         for _ in range(count):
             frames.append(cam.read()[0].copy())
@@ -87,7 +87,7 @@ def source(args, colors):
 def cmd_list(args, colors):
     for i in range(5):
         try:
-            frame = grab(i, warmup=0.8)[0]
+            frame = grab(i)[0]
         except (RuntimeError, SystemExit) as e:
             print(f"camera {i}: {e}")
             continue

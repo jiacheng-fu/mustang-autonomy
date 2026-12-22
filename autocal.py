@@ -40,11 +40,12 @@ import numpy as np
 
 from mustang.arena import Arena, wrap
 from mustang.calib import summarize
+from mustang.car import KICK, KICK_RETRIES, KICK_REV, KICK_S, KICK_STEP, STRAIGHT_S
 from mustang.protocol import NEUTRAL, NOTIFY, PERIOD, WRITE, packet, parse_status
 
 CRUISE = 0x2A        # throttle offset for getting around; 0x28 is the slowest that reliably drives
 MAX_OFFSET = 0x30    # nothing faster is sent, apart from the start kick
-KICK, KICK_S = 0x10, 0.25  # brief extra throttle from rest, to break static friction
+KICK_MAX = KICK_REV + KICK_STEP * KICK_RETRIES
 LOOK_S = 0.6         # rough stopping time: latency plus coasting
 SCALE = 0x50         # throttle fraction = offset / SCALE, as in drive.py and calibrate.py
 REST = 0.6           # neutral logged before each move, for the delay measurement
@@ -213,15 +214,22 @@ class Vision:
         import cv2
 
         from mustang.camera import Camera
-        from mustang.vision import Colors, load_background, perceive
+        from mustang.vision import Background, Colors, load_background, perceive
         self.cv2, self.perceive, self.clock, self.dir, self.log = cv2, perceive, clock, frames_dir, log
         self.colors = Colors.load()
-        self.bg = load_background()
-        if self.bg is None:
-            raise SystemExit("no empty-track frame: run capture.py background first")
-        self.bg_brightness = float(cv2.cvtColor(self.bg, cv2.COLOR_BGR2GRAY).mean())
-        self.brightness = self.bg_brightness
         self.cam = Camera(self.colors.camera)
+        waited = self.cam.settle()
+        first = self.cam.read()[0]
+        if first is None:
+            raise SystemExit("the camera gives no frames")
+        saved = load_background(frame=first)
+        if saved is None:
+            raise SystemExit("no empty-track frame: run capture.py background first")
+        # Start from the live view everywhere but around the car, then keep it current.
+        self.bg = Background(saved, self.colors, frame=first)
+        self.brightness = float(cv2.cvtColor(first[::8, ::8], cv2.COLOR_BGR2GRAY).mean())
+        self.unsettled_since = None
+        log(f"camera settled after {waited:.1f} s, brightness {self.brightness:.0f}")
         self.lock = threading.Lock()
         self.pose, self.stamp, self.frames, self.seen = None, 0.0, 0, 0
         self.running, self.saved = True, 0.0
@@ -238,10 +246,21 @@ class Vision:
                 continue
             last = st
             try:
-                p = self.perceive(f, self.colors, self.bg).pose
+                p = self.perceive(f, self.colors, self.bg.image).pose
+                self.bg.update(f, p)
             except Exception as e:  # a vision error must not stop the stops
                 self.log(f"vision error: {e}")
                 p = None
+            # Most of the floor suddenly unlike the empty-track frame: a light went on or off.
+            # Nothing seen counts until the background has caught up (about 8 s).
+            if self.bg.changed > 0.2:
+                if self.unsettled_since is None:
+                    self.log(f"the view changed ({self.bg.changed:.0%} of the floor): waiting for it to settle")
+                    self.unsettled_since = st
+                p = None
+            elif self.unsettled_since is not None:
+                self.log(f"view settled after {st - self.unsettled_since:.1f} s")
+                self.unsettled_since = None
             with self.lock:
                 self.pose, self.stamp = p, st - self.clock.t0
                 self.frames += 1
@@ -296,7 +315,7 @@ class Session:
             self.battery = s["battery"]
 
     async def send(self, steer, offset):
-        offset = int(max(-(MAX_OFFSET + KICK), min(MAX_OFFSET + KICK, offset)))
+        offset = int(max(-(MAX_OFFSET + KICK_MAX), min(MAX_OFFSET + KICK_MAX, offset)))
         steer = int(max(-1, min(1, steer)))
         await self.client.write_gatt_char(WRITE, packet(steer=NEUTRAL + 0x7F * steer, throttle=NEUTRAL + offset),
                                           response=False)
@@ -325,9 +344,9 @@ class Session:
             raise Abort("motor time cap")
         if self.battery is not None and self.battery < self.min_battery:
             raise Abort(f"battery at {self.battery}%")
-        if abs(self.v.brightness - self.v.bg_brightness) > 8:
-            raise Abort(f"lighting changed: brightness {self.v.brightness:.0f}, "
-                        f"empty-track frame {self.v.bg_brightness:.0f}; retake it")
+        since = self.v.unsettled_since
+        if since is not None and time.perf_counter() - since > 30:
+            raise Abort("the view changed and has not settled for 30 s")
         if self.now() - self.last_success > 600:
             raise Abort("nothing has worked for 10 minutes")
 
@@ -406,6 +425,7 @@ class Session:
         self.current = name
         rows, hist = [], []
         start, lost_since, kick_until, prev_offset, rekick_at = self.now(), None, 0.0, 0, 0.0
+        kicks, straight_until = 0, 0.0
         mismatch, reason, tick = 0, "time", 0
         self.hold = 0
         try:
@@ -464,9 +484,15 @@ class Session:
                     mismatch = 0
                 if offset and not prev_offset:
                     kick_until, rekick_at, self.throttle_since = now + KICK_S, now + 0.7, now
-                if offset and now > rekick_at and v < 25:  # not moving yet: kick again
+                    kicks, straight_until = 0, now + STRAIGHT_S
+                if offset and now > rekick_at and v < 25:  # not moving yet: kick again, harder
+                    kicks = min(kicks + 1, KICK_RETRIES)
                     kick_until, rekick_at, self.throttle_since = now + KICK_S, now + 0.7, now
-                sent = offset + (KICK if offset > 0 else -KICK) * (offset != 0 and now < kick_until)
+                    straight_until = now + STRAIGHT_S
+                if offset and now < straight_until and v < 25:
+                    steer = 0  # break away with the wheels straight, then turn
+                kick = (KICK if offset > 0 else KICK_REV) + KICK_STEP * kicks
+                sent = offset + (kick if offset > 0 else -kick) * (offset != 0 and now < kick_until)
                 # Stall: throttle on for 2 s and the car has not moved 8 px in the last 1.2 s.
                 if offset and pose is not None and new:
                     hist.append((now, pose.x, pose.y))
@@ -781,7 +807,8 @@ async def session(s, plan, repeats):
 
 class SimCar:
     """Answers commands roughly as the real car did: 0.12 s latency, about 2 s to reach speed,
-    coasting at 314 px/s^2, a slightly different radius each side."""
+    coasting at 314 px/s^2, a slightly different radius each side. From rest it needs more
+    throttle than cruising takes: more with the wheels turned, more again in reverse."""
 
     def __init__(self, arena, x, y, heading):
         self.arena = arena
@@ -798,6 +825,8 @@ class SimCar:
             _, steer, off = due[-1]
             if off == 0:
                 self.v = math.copysign(max(0.0, abs(self.v) - 314.0 * dt), self.v)
+            elif abs(self.v) < 5 and abs(off) < 0x2C + 0x08 * (steer != 0) + 0x0C * (off < 0):
+                self.v = 0.0  # too weak to break away
             else:
                 target = 0.0 if abs(off) < 0x20 else math.copysign(v_steady(off), off)
                 self.v += (target - self.v) * min(1.0, dt / 0.8)
@@ -829,7 +858,7 @@ class SimVision:
     def __init__(self, car, clock, px_per_m=650.0):
         self.car, self.clock = car, clock
         self.colors = SimpleNamespace(px_per_m=px_per_m)
-        self.bg_brightness = self.brightness = 16.0
+        self.brightness, self.unsettled_since = 16.0, None
         self.frames = self.seen = 0
         self._last = -1
 
@@ -887,7 +916,7 @@ async def real(args, arena, out):
         t = time.time()
         while vision.read()[1] == 0.0 and time.time() - t < 10:
             await asyncio.sleep(0.1)
-        await asyncio.sleep(3.0)  # the first frames come while the camera is still adjusting
+        await asyncio.sleep(1.0)
         # The car has to be seen in one place in most frames for 1.5 s before anything is sent.
         samples = []
         for _ in range(30):
@@ -902,7 +931,7 @@ async def real(args, arena, out):
                 pose = near[-1]
         log(f"start: plan {','.join(args.plan)} x{args.repeats}; car "
             + (f"at ({pose.x:.0f}, {pose.y:.0f})" if pose else "NOT found") + f", seen in {len(found)} of "
-            f"{len(samples)} checks; brightness {vision.brightness:.0f} (empty track {vision.bg_brightness:.0f}); "
+            f"{len(samples)} checks; brightness {vision.brightness:.0f}; "
             f"radii {arena.radii[-1]:.0f}/{arena.radii[1]:.0f} px")
         if pose is None:
             raise SystemExit("the car is not steadily in view: not driving")

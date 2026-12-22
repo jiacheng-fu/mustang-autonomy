@@ -40,6 +40,22 @@ class Camera:
         with self._lock:
             return self._frame, self._stamp
 
+    def settle(self, timeout=15.0, min_wait=2.0, window=1.5, tol=0.6):
+        """Wait until auto-exposure has settled: mean brightness steady within `tol` for
+        `window` seconds. A webcam opens dark and brightens for 2 to 10 s; a frame taken
+        before that does not match later ones. Returns the seconds waited."""
+        start, samples = time.perf_counter(), []
+        while (now := time.perf_counter()) - start < timeout:
+            frame, _ = self.read()
+            if frame is not None:
+                samples.append((now, float(frame[::8, ::8].mean())))
+                recent = [b for t, b in samples if now - t <= window]
+                if now - start >= min_wait and samples[0][0] <= now - window and \
+                        max(recent) - min(recent) <= tol:
+                    break
+            time.sleep(0.1)
+        return time.perf_counter() - start
+
     def close(self):
         self._running = False
         time.sleep(0.1)
