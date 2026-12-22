@@ -6,8 +6,11 @@ camera. `python capture.py check` shows what they find; tuned values are
 saved to vision.json, which is specific to one room and is not committed.
 
 The car carries one marker: a yellow rectangular sticker across the hood,
-long side wheel to wheel. That gives the front of the car. The heading comes
-from where the rest of the car lies relative to it.
+long side wheel to wheel. That gives the front of the car. A light grey cloth
+taped over the roof behind it makes the whole top stand out from the floor.
+With an empty-track frame, the heading is the long axis of that top, pointed
+towards the sticker; without one, it comes from the sticker's shape and from
+where the rest of the car lies relative to it.
 """
 import json
 from dataclasses import asdict, dataclass, field
@@ -33,6 +36,10 @@ class Colors:
     cam_height_m: float | None = None  # camera above the floor, from capture.py carscale
     cam_tilt_deg: float | None = None  # how far the camera is from looking straight down
     marker_height_m: float = 0.022     # the hood sticker's height above the floor
+    marker_min: float = 0.01  # smallest yellow blob taken for the sticker, as a fraction of car_len squared
+    need_top: bool = False  # with an empty-track frame, accept a sticker only inside a car-sized patch
+                            # of strong change (the car's top); rejects yellow specks on hands, feet and
+                            # furniture. Needs a roof that stands out from the floor.
 
     @classmethod
     def load(cls, path=CONFIG):
@@ -73,7 +80,7 @@ def marker_candidates(hsv, colors, fg=None):
     if fg is not None:  # the floor can look yellow; the sticker is yellow and was not there before
         m &= cv2.dilate(fg, np.ones((5, 5), np.uint8))
     n, labels, stats, centroids = cv2.connectedComponentsWithStats(m)
-    lo, hi = 0.01 * colors.car_len**2, 0.25 * colors.car_len**2
+    lo, hi = colors.marker_min * colors.car_len**2, 0.25 * colors.car_len**2
     out = []
     for i in sorted(range(1, n), key=lambda i: -stats[i, cv2.CC_STAT_AREA]):
         if lo <= stats[i, cv2.CC_STAT_AREA] <= hi:
@@ -92,6 +99,42 @@ def _short_axis(points):
         return None
     vals, vecs = np.linalg.eigh(np.cov((points - points.mean(0)).T))
     return vecs[:, 0] if vals[1] > 2.0 * max(vals[0], 1e-6) else None
+
+
+def _top_axis(frame, background, colors, sx, sy, points):
+    """(found, direction): whether a car-sized top surrounds the sticker, and a unit
+    vector along the car's length pointing to the sticker's end, or None when the
+    top is not clearly longer than wide (seen end-on, or foreshortened).
+
+    Taken from the car's top as the camera sees it: the patch around the sticker
+    that differs strongly from the empty-track frame (the sticker and whatever
+    covers the roof). Only strong change counts, so the dim side panels that show
+    away from the image centre do not skew it. Unlike the sticker's own shape,
+    this does not swing round when motion blur smears the sticker.
+    """
+    change = cv2.absdiff(frame, background).max(axis=2)
+    on_sticker = change[points[:, 1].astype(int), points[:, 0].astype(int)]
+    level = max(colors.diff, 0.4 * float(np.median(on_sticker)))
+    r = int(1.2 * colors.car_len)
+    x0, y0 = max(0, int(sx) - r), max(0, int(sy) - r)
+    sub = (change[y0:int(sy) + r + 1, x0:int(sx) + r + 1] > level).astype(np.uint8)
+    n, labels = cv2.connectedComponents(cv2.morphologyEx(sub, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)))
+    hits = labels[points[:, 1].astype(int) - y0, points[:, 0].astype(int) - x0]
+    hits = hits[hits > 0]
+    if not len(hits):
+        return False, None
+    ys, xs = np.nonzero(labels == np.bincount(hits).argmax())
+    if not 0.1 * colors.car_len**2 <= len(xs) <= 0.8 * colors.car_len**2:
+        return False, None  # a fragment, or joined to a hand, a foot or a shadow
+    pts = np.column_stack([xs + x0, ys + y0]).astype(float)
+    centre = pts.mean(0)
+    vals, vecs = np.linalg.eigh(np.cov((pts - centre).T))
+    if vals[1] < 2.0 * vals[0]:
+        return True, None  # not clearly longer than wide
+    to_sticker = np.array([sx, sy]) - centre
+    if abs(vecs[:, 1] @ to_sticker) < 0.1 * colors.car_len:
+        return True, None  # sticker not at one end
+    return True, (vecs[:, 1] if vecs[:, 1] @ to_sticker > 0 else -vecs[:, 1])
 
 
 def find_car(hsv, colors, frame=None, background=None):
@@ -117,10 +160,16 @@ def find_car(hsv, colors, frame=None, background=None):
         back = np.array([sx - xs.mean(), sy - ys.mean()])  # body centroid -> sticker
         if np.hypot(*back) < 0.08 * length:
             continue
-        # The sticker's short side gives the direction; the body only says which end is the front.
-        # A sticker too small or blurred to show a clear shape falls back to the body direction.
-        axis = _short_axis(points)
-        direction = back / np.hypot(*back) if axis is None else (axis if axis @ back > 0 else -axis)
+        # With an empty-track frame, the long axis of the car's top gives the direction. Otherwise,
+        # or if the top is not clearly elongated, the sticker's short side does and the body only
+        # says which end is the front; a sticker too small or blurred to show a clear shape falls
+        # back to the body direction.
+        top, direction = _top_axis(frame, background, colors, sx, sy, points) if fg is not None else (False, None)
+        if fg is not None and colors.need_top and not top:
+            continue  # yellow, but not on anything shaped like the car's top
+        if direction is None:
+            axis = _short_axis(points)
+            direction = back / np.hypot(*back) if axis is None else (axis if axis @ back > 0 else -axis)
         if colors.cam_height_m:
             # The sticker is above the floor, so it appears pushed away from the point under
             # the camera. Pull it back to where the car actually stands on the floor.

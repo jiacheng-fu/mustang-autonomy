@@ -129,7 +129,7 @@ def cmd_check(args, colors):
     print(f"tape: {(scene.tape > 0).mean():.2%} of the frame")
     raw = int((mask(hsv, colors.marker) > 0).sum())
     cands = marker_candidates(hsv, colors, fg)
-    lo, hi = 0.01 * colors.car_len**2, 0.25 * colors.car_len**2
+    lo, hi = colors.marker_min * colors.car_len**2, 0.25 * colors.car_len**2
     print(f"yellow: {raw} px in range; {len(cands)} blob(s) of sticker size ({lo:.0f} to {hi:.0f} px)")
     for (cx, cy), pts in cands:
         print(f"    blob at ({cx:.0f}, {cy:.0f}), {len(pts)} px")
