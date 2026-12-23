@@ -21,9 +21,11 @@ class SamplingMPC:
     def __init__(self, params, world, samples=512, blocks=8, block_len=None,
                  temperature=0.3, seed=0):
         if block_len is None:
-            # Look ahead about twice the time the car takes to pick up speed, and at least 1.6 s:
-            # the fitted car (1.5 s to speed up) barely moves within the old 1.6 s horizon.
-            block_len = max(5, round(max(1.6, 2.0 * params.tau_v) / (blocks * params.dt)))
+            # Look ahead at least 3.2 s, and twice the time the car takes to pick up speed. On the
+            # car fitted to real driving (1.0 s to speed up, 0.19 m turns) a 1.9 s horizon reached
+            # both objects in 9 of 30 scenes, 2.9 s in 29 and 3.2 s in 30; turning round at
+            # 0.19 m takes longer than speeding up does.
+            block_len = max(5, round(max(3.2, 2.0 * params.tau_v) / (blocks * params.dt)))
         self.p, self.world = params, world
         self.K, self.B, self.L = samples, blocks, block_len
         self.temperature = temperature

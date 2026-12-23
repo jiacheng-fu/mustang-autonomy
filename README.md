@@ -29,12 +29,14 @@ This is a work in progress. What is and is not done:
 | Perception: tape track, car's-eye view | Implemented; tested on synthetic frames, not yet on the real camera (no tape down yet) |
 | Line-following controller | Implemented; unit-tested, not yet run on the car |
 | Camera calibration from the car's outline (scale, height, tilt) | Tried on the real camera at night and failed: the car's dark nose and tail vanish into the dark floor. Needs daylight or a lamp |
-| Calibration moves (speed, delay, turning radius) | Run on the car once, unattended, at low battery (`autocal.py`) |
-| Unattended calibration: the car drives itself to where each move fits and stays inside a marked area | Verified on the car (one session, seven moves); safety checks also run in simulation in the tests |
+| Calibration moves (speed, delay, turning radius) | Run on the car in two unattended sessions (`autocal.py`): full-lock radius about 0.19 m left and 0.18 m right, 0.52 m/s at the cruising throttle |
+| Unattended calibration: the car drives itself to where each move fits and stays inside a marked area | Verified on the car (three sessions), including getting itself out of a corner; safety checks also run in simulation in the tests |
+| Turning on the spot: back and forth on opposite locks, half-radius legs started on the lock | Verified on the car: a half turn keeps both ends of the car within 100 to 125 px (about 16 to 19 cm) of where it started, against about 280 px for a full-lock U-turn, in 6 to 7 s |
+| Stopping when the driving process gets Ctrl+C | Verified on the car: the process exits 0.23 s after the signal and the car is at rest 0.41 s after it. Esc not yet tested |
 | Demonstration recording and CNN behaviour cloning | Implemented; works end to end on a drawn track, no real data collected yet |
-| Simulator and sampling-based MPC planner | Working in simulation; car model now fitted to real driving logs (`fit_sim.py`), on which the planner succeeds in 27 of 30 scenes |
+| Simulator and sampling-based MPC planner | Working in simulation; car model fitted to real driving logs (`fit_sim.py`), on which the planner succeeds in 30 of 30 scenes |
 | Coping with daylight and night: settled exposure, an empty-track frame that follows the light | Implemented and tested on recorded daytime frames; not yet driven in daylight |
-| Start help for a weak car: kick with the wheels straight, harder in reverse and when not moving | Implemented in the driver and in `autocal.py`; not yet run on the car |
+| Start help for a weak car: kick with the wheels straight, harder in reverse and when not moving | Run on the car in `autocal.py`: the first kick broke it away in all 36 starts of the turning test, at full lock and in reverse, at 37% battery. Not yet run in `drive.py` |
 | Tape guide (`capture.py live`, `capture.py guide`) | Computed from the allowed area and the measured turning radius; no tape down yet |
 | MLP policy distilled from the planner (DAgger) | Trained in simulation; reaches about 73% success against the planner's 99%, so not yet a usable replacement |
 | Open-vocabulary object detection, language commands | Planned |
@@ -53,8 +55,14 @@ This is a work in progress. What is and is not done:
   bright window in view, so the floor is nearly black (about 22 out of 255) by
   day and by lamplight alike, and the exposure cannot be fixed from macOS.
 - **A weak car.** It needs more throttle to pull away than to keep rolling,
-  more with the wheels turned and more again in reverse, then takes about two
-  seconds to reach speed. Starts get a brief kick with the wheels straight.
+  more with the wheels turned and more again in reverse, then takes about a
+  second to pick up speed. Starts get a brief kick, with the wheels straight
+  where that is safe. The kick also means it covers 40 to 60 px before it can
+  be stopped, which is what limits how tightly it can turn on the spot.
+- **A wide turning circle.** About 0.19 m at full lock, more than the car's
+  length. Turning round in less room takes several short legs, forward on
+  one lock and back on the other; half a turning radius per leg, started on
+  the lock, roughly halves the room a U-turn needs.
 
 ## Layout
 
@@ -135,21 +143,22 @@ visit two named objects in order in a 1.2 x 0.7 m arena without touching
 anything.
 
 `CarParams()` holds the first guesses; `CarParams.fitted()` holds values that
-`fit_sim.py` fitted to about seven minutes of real driving (keyboard and
-unattended, one evening, the unattended part at 13% battery). It runs the model
-through one-second stretches of the logs and tunes it until it ends where the
-car did: after one second it is off by a median 28 px (about 4 cm), against
-104 px for the guesses. The fit: a full-lock radius of about 0.20 m (the guess
-was 0.25), a time constant of 1.5 s to pick up speed (0.15), coasting to a stop
-at about 0.5 m/s^2, a steady 0.49 m/s at the cruising throttle, and about
-0.1 s of delay before the speed starts to change. Metres use a provisional
+`fit_sim.py` fitted to real driving: keyboard laps and three unattended
+calibration sessions over two nights, 2,674 one-second stretches, at battery
+levels from 81% down to 13%. It runs the model through each stretch and tunes
+it until it ends where the car did: after one second it is off by a median
+23 px (about 3.5 cm), 90% within 62 px. The fit: a full-lock radius of about
+0.19 m left and 0.18 m right (the guess was 0.25), a time constant of 1.0 s to
+pick up speed (0.15), coasting to a stop at about 0.55 m/s^2, a steady
+0.52 m/s at the cruising throttle, reverse at 0.86 of that, and about 0.1 s of
+delay before the speed or the steering changes. Metres use a provisional
 camera scale.
 
-With the guesses the planner reached both objects in 30 of 30 random scenes,
-median 8.6 simulated seconds. The fitted car barely moves within the planner's
-original 1.6 s horizon (1 of 15 scenes), so the horizon now scales with the
-car's time constant: 2.9 s for the fitted car, which succeeds in 27 of 30
-scenes with a 60 s limit (median 16.5 s); the misses are slow, dithering runs.
+The planner needs to look further ahead for the real car than for the
+guesses, mostly because turning round at 0.19 m takes a while: on the fitted
+car a 1.9 s horizon reached both objects in 9 of 30 random scenes, 2.9 s in
+29 and 3.2 s in all 30 (median 14 simulated seconds, 60 s limit). It now looks
+ahead at least 3.2 s; the guessed car does 15 of 15 that way.
 
 Distilling the planner into the MLP does not work well yet. Over 300 scenes
 per round the planner succeeded in 99%, while the network driving on its own
