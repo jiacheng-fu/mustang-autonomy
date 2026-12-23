@@ -314,6 +314,7 @@ class Session:
         self.throttle_since = -10.0
         self.sent_offset = 0      # throttle offset of the last packet
         self.lock_start = False   # the current run starts legs at full lock, not wheels straight
+        self.straight_ok = True   # the last stop check found a wheels-straight break-away safe
         self.last_success = clock.now()
 
     def now(self):
@@ -405,19 +406,27 @@ class Session:
                     start_speed(since + 0.24) * max(1.0, v_steady(offset) / v_steady(CRUISE)))
         l1, l2 = 0.24 * v, (1.15 * v) ** 2 / 628.0 + 15
         steers = ahead or [steer]  # a scripted move knows the steers it is about to send
-        variants = [steers]
-        if since < STRAIGHT_S and not lock_start and any(steers):
-            variants.append([0])  # run() breaks away with the wheels straight: check that path too
-        ends = []
-        for dh in (0.0, -0.14, 0.14):
-            for path in variants:
+        def ends_of(path):
+            out = []
+            for dh in (0.0, -0.14, 0.14):
                 x, y, h = pose.x, pose.y, pose.heading + dh
                 for s in path:
                     if not a.feasible(x, y, h, s, d, l1 / len(path)):
                         return None
                     px, py, ph = a.arc(x, y, h, s, d, l1 / len(path), n=2)
                     x, y, h = px[-1], py[-1], ph[-1]
-                ends.append((x, y, h))
+                out.append((x, y, h))
+            return out
+        ends = ends_of(steers)
+        if ends is None:
+            return None
+        # run() breaks away with the wheels straight, where that path is safe too; otherwise
+        # (pointing at an edge, say) it starts on the lock it was given.
+        self.straight_ok = True
+        if since < STRAIGHT_S and not lock_start and any(steers):
+            breakaway = ends_of([0])
+            self.straight_ok = breakaway is not None
+            ends += breakaway or []
         for s in ((0,) if straight else dict.fromkeys((steer, 0, -1, 1))):
             if all(a.feasible(x, y, h, s, d, l2) for x, y, h in ends):
                 return s
@@ -511,7 +520,7 @@ class Session:
                     kicks = min(kicks + 1, KICK_RETRIES)
                     kick_until, rekick_at, self.throttle_since = now + KICK_S, now + 0.7, now
                     straight_until = now + STRAIGHT_S
-                if offset and now < straight_until and v < 25 and not lock_start:
+                if offset and now < straight_until and v < 25 and not lock_start and self.straight_ok:
                     steer = 0  # break away with the wheels straight, then turn
                 kick = (KICK if offset > 0 else KICK_REV) + KICK_STEP * kicks
                 sent = offset + (kick if offset > 0 else -kick) * (offset != 0 and now < kick_until)
