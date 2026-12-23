@@ -63,3 +63,13 @@ def test_unattended_calibration_stays_inside_in_simulation(tmp_path):
     assert r["min_room"] > -20                          # the car's centre, never more than a little past the line
     assert abs(r["radii"][-1] - 126) < 10 and abs(r["radii"][1] - 123) < 10  # measured from the circles
     assert (tmp_path / "circle_left_1.npz").exists() and (tmp_path / "drive" / "log.npz").exists()
+
+
+def test_a_car_already_outside_cannot_creep_along_the_edge():
+    a = Arena(BOX, look=40)
+    # Bumper 10 px past the right edge, facing up along it: no further out, but no way back in either.
+    assert not a.feasible(1190, 360, -math.pi / 2, 0, +1, 100)
+    # Angled out a little and turning back in: the bumper first goes further out, and every
+    # check would allow a little more of that. Refused; turning back in from facing up is fine.
+    assert not a.feasible(1190, 360, math.radians(-70), -1, +1, 40)
+    assert a.feasible(1190, 360, -math.pi / 2, -1, +1, 100)

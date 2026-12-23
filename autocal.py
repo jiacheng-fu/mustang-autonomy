@@ -52,6 +52,14 @@ REST = 0.6           # neutral logged before each move, for the delay measuremen
 BACKUP_KEEP = 110    # room left behind the car after backing up for a straight run
 STOP_ALLOW = 120     # a move's path has to be clear this far beyond what it needs
 STATE = Path(__file__).parent / "data" / "calib" / "autocal_state.json"
+# True speed (px/s) after a kicked start from rest at CRUISE, by seconds since the start: the 95th
+# percentile of 175 starts (night of 2026-12-22 and 2026-12-23). The measured speed lags behind it.
+START_T = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4)
+START_V = (31, 89, 157, 197, 212, 236, 253, 273, 298, 328, 361, 379, 416)
+
+
+def start_speed(t):
+    return float(np.interp(t, START_T, START_V))
 
 
 def sign(a):
@@ -304,6 +312,8 @@ class Session:
         self.hold = 0             # steer to hold while coasting to a stop
         self.current = "start"
         self.throttle_since = -10.0
+        self.sent_offset = 0      # throttle offset of the last packet
+        self.lock_start = False   # the current run starts legs at full lock, not wheels straight
         self.last_success = clock.now()
 
     def now(self):
@@ -317,6 +327,7 @@ class Session:
     async def send(self, steer, offset):
         offset = int(max(-(MAX_OFFSET + KICK_MAX), min(MAX_OFFSET + KICK_MAX, offset)))
         steer = int(max(-1, min(1, steer)))
+        self.sent_offset = offset
         await self.client.write_gatt_char(WRITE, packet(steer=NEUTRAL + 0x7F * steer, throttle=NEUTRAL + offset),
                                           response=False)
 
@@ -376,7 +387,7 @@ class Session:
     def stop_dist(self):
         return max(self.speed(), 120.0) * LOOK_S
 
-    def stop_plan(self, pose, steer, offset, straight=False, ahead=None):
+    def stop_plan(self, pose, steer, offset, straight=False, ahead=None, lock_start=False):
         """The steer to hold while stopping, if the car could carry on with this command for one
         more tick and still stop inside; None if it could not (so stop now).
 
@@ -385,19 +396,28 @@ class Session:
         bumper inside. Checked for the heading as seen and 8 degrees either side of it."""
         a, d = self.arena, sign(offset)
         v = max(self.speed(), 140.0)
-        if self.now() - self.throttle_since < 1.0:
-            v += 100.0  # speeding up after a start kick: the measured speed lags behind
+        # About to start (or to change direction), the command would begin with a kick.
+        since = 0.0 if sign(self.sent_offset) != d else self.now() - self.throttle_since
+        if since < 1.0:
+            # Speeding up after a kick, faster than the measured speed shows: allow for the speed it
+            # can have reached by the time a stop lands.
+            v = max(self.speed() + 60.0,
+                    start_speed(since + 0.24) * max(1.0, v_steady(offset) / v_steady(CRUISE)))
         l1, l2 = 0.24 * v, (1.15 * v) ** 2 / 628.0 + 15
         steers = ahead or [steer]  # a scripted move knows the steers it is about to send
+        variants = [steers]
+        if since < STRAIGHT_S and not lock_start and any(steers):
+            variants.append([0])  # run() breaks away with the wheels straight: check that path too
         ends = []
         for dh in (0.0, -0.14, 0.14):
-            x, y, h = pose.x, pose.y, pose.heading + dh
-            for s in steers:
-                if not a.feasible(x, y, h, s, d, l1 / len(steers)):
-                    return None
-                px, py, ph = a.arc(x, y, h, s, d, l1 / len(steers), n=2)
-                x, y, h = px[-1], py[-1], ph[-1]
-            ends.append((x, y, h))
+            for path in variants:
+                x, y, h = pose.x, pose.y, pose.heading + dh
+                for s in path:
+                    if not a.feasible(x, y, h, s, d, l1 / len(path)):
+                        return None
+                    px, py, ph = a.arc(x, y, h, s, d, l1 / len(path), n=2)
+                    x, y, h = px[-1], py[-1], ph[-1]
+                ends.append((x, y, h))
         for s in ((0,) if straight else dict.fromkeys((steer, 0, -1, 1))):
             if all(a.feasible(x, y, h, s, d, l2) for x, y, h in ends):
                 return s
@@ -418,12 +438,13 @@ class Session:
             await self.clock.sleep(0.1)
         return None
 
-    async def run(self, name, policy, max_s, rest=0.0, straight=False, ahead=None):
+    async def run(self, name, policy, max_s, rest=0.0, straight=False, ahead=None, lock_start=False):
         """Drive with policy(pose, t) -> (steer, offset), or None when done, until done or a stop.
         Returns (reason, rows); rows are (t, x, y, heading, steer, throttle fraction) per frame."""
         self.check_session()
         self.current = name
         rows, hist = [], []
+        self.lock_start = lock_start
         start, lost_since, kick_until, prev_offset, rekick_at = self.now(), None, 0.0, 0, 0.0
         kicks, straight_until = 0, 0.0
         mismatch, reason, tick = 0, "time", 0
@@ -458,7 +479,8 @@ class Session:
                     steer, offset = self.hold, 0  # never drive blind
                 elif offset:
                     hold = self.stop_plan(pose, steer, offset, straight,
-                                          ahead(t - rest) if ahead is not None and t >= rest else None)
+                                          ahead(t - rest) if ahead is not None and t >= rest else None,
+                                          lock_start)
                     if hold is None:
                         reason = "boundary"
                         d = sign(offset)
@@ -489,7 +511,7 @@ class Session:
                     kicks = min(kicks + 1, KICK_RETRIES)
                     kick_until, rekick_at, self.throttle_since = now + KICK_S, now + 0.7, now
                     straight_until = now + STRAIGHT_S
-                if offset and now < straight_until and v < 25:
+                if offset and now < straight_until and v < 25 and not lock_start:
                     steer = 0  # break away with the wheels straight, then turn
                 kick = (KICK if offset > 0 else KICK_REV) + KICK_STEP * kicks
                 sent = offset + (kick if offset > 0 else -kick) * (offset != 0 and now < kick_until)
@@ -517,6 +539,7 @@ class Session:
                 await self.clock.sleep(start + tick * PERIOD - self.now())
         finally:
             await self.stop(0.5, self.hold)
+            self.lock_start = False
         return reason, rows
 
     # ---- getting around ------------------------------------------------------------------------
@@ -549,6 +572,13 @@ class Session:
             return cmd
         return policy, st
 
+    def can_drive(self, pose, s, d, length, lock_start=False):
+        """Whether a choose() may offer steer s in direction d: room for `length` px on that arc,
+        and the run's own stop check (start kick included) would accept it. Offering what the
+        check refuses stops the run at once, again and again, without the car moving."""
+        return self.arena.feasible(pose.x, pose.y, pose.heading, s, d, length, margin=10) and \
+            self.stop_plan(pose, s, d * CRUISE, lock_start=lock_start or self.lock_start) is not None
+
     def nav_choose(self, tx, ty, tol, goal_ok=None):
         a = self.arena
 
@@ -570,7 +600,7 @@ class Session:
                 for s in dict.fromkeys((want, 0, side, -side)):
                     if s == -side and abs(err) > math.radians(30):
                         continue  # turning away from the target is no use
-                    if a.feasible(pose.x, pose.y, pose.heading, s, 1, S, margin=10):
+                    if self.can_drive(pose, s, 1, S):
                         return s, CRUISE
                 return None
             # Backing up: swing the nose towards the target, until going forward is comfortable.
@@ -579,28 +609,33 @@ class Session:
                 return None
             want = -side if abs(err) > math.radians(8) else 0
             for s in dict.fromkeys((want, 0, -want)):
-                if a.feasible(pose.x, pose.y, pose.heading, s, -1, S, margin=10):
+                if self.can_drive(pose, s, -1, S):
                     return s, -CRUISE
             return None
         return choose
 
-    def orient_choose(self, theta, tol, goal_ok=None):
+    def orient_choose(self, theta, tol, goal_ok=None, leg=1.0):
+        """Turn towards heading theta: forward on one lock, back on the other, and so on, so the
+        car turns more or less on the spot. Each leg is at most `leg` turning radii of travel
+        (1.0: about 57 degrees a leg); shorter legs need less room and more direction changes."""
         a, rot = self.arena, {"sign": None}
 
-        def choose(pose, d, leg):
+        def choose(pose, d, travelled):
             err = wrap(theta - pose.heading)
             v = self.speed()
-            coast_turn = (0.15 * v + v * v / 630.0) / a.radii[rot["sign"] or 1]
-            if abs(err) < tol or (v > 40 and abs(err) < tol + coast_turn and rot["sign"] == sign(err)):
+            coast = 0.15 * v + v * v / 630.0
+            coast_turn = coast / a.radii[rot["sign"] or 1]
+            turning_on = rot["sign"] is not None and self.hold == rot["sign"] * d  # the coast keeps turning
+            if abs(err) < tol or (v > 40 and turning_on and abs(err) < tol + coast_turn and rot["sign"] == sign(err)):
                 return "done"
             if goal_ok is not None and goal_ok(*self.coast_pose(pose, d)):
                 return "done"
             if rot["sign"] is None or (rot["sign"] != sign(err) and abs(err) < math.radians(150)):
                 rot["sign"] = sign(err)
-            if leg > a.radii[rot["sign"]]:
-                return None  # far enough this way: change direction, to turn more or less on the spot
+            if travelled + coast > leg * a.radii[rot["sign"]]:
+                return None  # far enough this way, coasting included: change direction
             s = rot["sign"] * d  # forward: steer towards; backing up: steer away
-            if a.feasible(pose.x, pose.y, pose.heading, s, d, self.stop_dist() + 20, margin=10):
+            if self.can_drive(pose, s, d, self.stop_dist() + 20):
                 return s, d * CRUISE
             return None
         return choose
@@ -629,6 +664,45 @@ class Session:
             self.log(f"  turning to {math.degrees(theta):.0f} deg stopped: {reason}")
             await self.recover(reason)
         return False
+
+    async def pivot(self, delta, leg, lock_start=False):
+        """Turn by `delta` radians on the spot with legs of `leg` turning radii, and measure the
+        room it took: how far any end of the car got from where its centre started."""
+        pose = await self.settle()
+        if pose is None:
+            return None
+        x0, y0, h0, t0 = pose.x, pose.y, pose.heading, self.now()
+        name = f"pivot {math.degrees(delta):+.0f} leg {leg:g}" + (" lock start" if lock_start else "")
+        rows, flips, end, reason = [], 0, pose, "time"
+        while self.now() - t0 < 40:  # like orient(): a coast past the target is tried again from there
+            policy, st = self._reversing(self.orient_choose(h0 + delta, math.radians(10), leg=leg))
+            reason, more = await self.run(name, policy, 40 - (self.now() - t0), lock_start=lock_start)
+            rows += more
+            flips += st["flips"]
+            end = await self.settle(0.6)
+            if end is None or abs(wrap(h0 + delta - end.heading)) < math.radians(20) or reason != "done":
+                break
+        st = {"flips": flips}
+        a = np.array(rows, float).reshape(-1, 6)
+        a = a[np.isfinite(a[:, 1])]
+        half = 0.5 * self.v.colors.car_len
+        if end is not None:
+            a = np.vstack([a, [[self.now() - t0, end.x, end.y, end.heading, 0, 0]]])
+        ends = [np.hypot(a[:, 1] + k * half * np.cos(a[:, 3]) - x0, a[:, 2] + k * half * np.sin(a[:, 3]) - y0)
+                for k in (-1, 1)]
+        miss = math.degrees(wrap(h0 + delta - end.heading)) if end is not None else float("nan")
+        out = dict(leg=leg, lock_start=lock_start, target_deg=round(math.degrees(delta)), off_target_deg=round(miss),
+                   seconds=round(self.now() - t0, 1), direction_changes=st["flips"], reason=reason,
+                   centre_reach_px=round(float(np.hypot(a[:, 1] - x0, a[:, 2] - y0).max()), 1),
+                   body_reach_px=round(float(np.max(ends)), 1),
+                   radius_px=round(0.5 * (self.arena.radii[-1] + self.arena.radii[1]), 1))
+        self.log(f"  {name}: ended {out['off_target_deg']} deg off target after {out['seconds']} s, "
+                 f"{out['direction_changes']} direction changes, ends of the car within "
+                 f"{out['body_reach_px']:.0f} px of the start ({reason})")
+        self.results.setdefault(f"pivot_{leg:g}" + ("_lock" if lock_start else ""), []).append(out)
+        (self.out / "results.json").write_text(json.dumps(self.results, indent=1))
+        self.last_success = self.now()
+        return out
 
     async def recover(self, reason):
         if reason == "stalled":
@@ -770,6 +844,16 @@ async def do_step(s, step):
             if s.arena.room(x, y) >= 80 and await s.go_to(x, y, tol=50, tries=1):
                 s.last_success = s.now()
         return
+    if step == "pivots":
+        # Turning round on the spot with shorter and shorter legs: the room each needs, and the time.
+        s.log("step: pivots")
+        for leg, lock in ((1.0, False), (0.5, False), (0.5, True), (0.25, True)):
+            for delta in (math.radians(179), math.radians(-179)):
+                pose = await s.settle()
+                if pose is None or s.arena.room(pose.x, pose.y) < 200:
+                    await s.go_to(*s.arena.centre, tol=40)
+                await s.pivot(delta, leg, lock)
+        return
     names = {"circles": ["circle_left", "circle_right"],
              "straight": [n for n in s.table if n.startswith("straight")],
              "pulses": ["pulse_25", "pulse_50", "pulse_75"],
@@ -857,7 +941,7 @@ class SimVision:
 
     def __init__(self, car, clock, px_per_m=650.0):
         self.car, self.clock = car, clock
-        self.colors = SimpleNamespace(px_per_m=px_per_m)
+        self.colors = SimpleNamespace(px_per_m=px_per_m, car_len=75.0)
         self.brightness, self.unsettled_since = 16.0, None
         self.frames = self.seen = 0
         self._last = -1
@@ -963,7 +1047,7 @@ async def real(args, arena, out):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--plan", default="circles,straight,step,pulses",
-                    help="comma list of: circles, straight, step, pulses, centre, explore")
+                    help="comma list of: circles, straight, step, pulses, pivots, centre, explore")
     ap.add_argument("--repeats", type=int, default=1)
     ap.add_argument("--out", help="folder for the runs (default data/calib/auto_<date>_<time>)")
     ap.add_argument("--min-battery", type=int, default=15, help="stop below this battery percentage")

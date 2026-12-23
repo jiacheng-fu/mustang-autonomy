@@ -73,12 +73,14 @@ class Arena:
     def feasible(self, x, y, heading, steer, d, length, margin=0.0):
         """Whether the leading bumper (in the direction of travel) stays `margin` pixels inside
         along `length` pixels of this command's path. A car whose bumper is already outside may
-        still make moves that take it no further out."""
+        still make moves that bring it back: never further out, and clearly further in by the end.
+        (Allowing "no further out than now, give or take" let it creep out a little at every
+        check, since every check starts from wherever the last one left it.)"""
         px, py, ph = self.arc(x, y, heading, steer, d, length)
         r = self.room(px + d * self.look * np.cos(ph), py + d * self.look * np.sin(ph)) - margin
         if r[0] >= 0:
             return bool(r.min() >= 0)
-        return bool(r.min() >= r[0] - 2 and r[-1] > r[0])
+        return bool(r.min() >= r[0] - 0.5 and r[-1] >= min(0.0, r[0] + 0.25 * length))
 
     def straight_clear(self, x, y, heading, d, length=1200.0, step=10.0):
         """Pixels of straight travel (d = +1 ahead, -1 behind) before the bumper leaves the area.
