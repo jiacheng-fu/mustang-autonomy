@@ -51,6 +51,7 @@ SCALE = 0x50         # throttle fraction = offset / SCALE, as in drive.py and ca
 REST = 0.6           # neutral logged before each move, for the delay measurement
 BACKUP_KEEP = 110    # room left behind the car after backing up for a straight run
 STOP_ALLOW = 120     # a move's path has to be clear this far beyond what it needs
+PIVOT_LEG = 0.5      # turning on the spot: each leg at most this many turning radii (see orient)
 STATE = Path(__file__).parent / "data" / "calib" / "autocal_state.json"
 # True speed (px/s) after a kicked start from rest at CRUISE, by seconds since the start: the 95th
 # percentile of 175 starts (night of 2026-12-22 and 2026-12-23). The measured speed lags behind it.
@@ -660,10 +661,14 @@ class Session:
             await self.recover(reason)
         return False
 
-    async def orient(self, theta, tol=math.radians(10), tries=3, goal_ok=None):
+    async def orient(self, theta, tol=math.radians(10), tries=3, goal_ok=None, leg=PIVOT_LEG, lock_start=True):
+        """Turn on the spot. Half-radius legs started on the lock: measured on the car (pivots
+        step, 2026-12-23), a half turn kept both ends of the car within 100 to 125 px of where its
+        centre started, in 6 to 7 s; legs of a whole radius started straight took 144 to 192 px,
+        and a plain full-lock U-turn takes about 2R + half the car (some 280 px)."""
         for _ in range(tries):
-            policy, st = self._reversing(self.orient_choose(theta, tol, goal_ok))
-            reason, _ = await self.run(f"turn to {math.degrees(theta):.0f}", policy, 25)
+            policy, st = self._reversing(self.orient_choose(theta, tol, goal_ok, leg=leg))
+            reason, _ = await self.run(f"turn to {math.degrees(theta):.0f}", policy, 25, lock_start=lock_start)
             pose = await self.settle(0.3)
             if pose is not None and (abs(wrap(theta - pose.heading)) < 2 * tol or
                                      (goal_ok is not None and goal_ok(pose.x, pose.y, pose.heading))):
