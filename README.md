@@ -26,18 +26,19 @@ This is a work in progress. What is and is not done:
 | BLE protocol reverse-engineered ([write-up](docs/protocol.md)) | Done, verified on the car |
 | Keyboard driving from the PC (`wasd.py`) | Done, verified on the car |
 | Perception: car pose from a yellow hood sticker and a light cloth on the roof | Verified on the real camera at night: car found in about 97% of frames while driving, heading within about 10 degrees in nine frames out of ten |
-| Perception: tape track, car's-eye view | Implemented; tested on synthetic frames, not yet on the real camera (no tape down yet) |
-| Line-following controller | Implemented; unit-tested, not yet run on the car |
+| Perception: tape track, car's-eye view | Verified on the real camera: a hand-taped loop of straight pieces, about 2.9 m round, is read from the empty-floor frame and followed for 32 laps |
+| Tape following (`autocal.py --plan track`): pure pursuit in short throttle bursts, stopping and turning on the spot when a bend is too tight | Verified on the car: 3 laps anticlockwise in 95 s with 1 stop, 3 clockwise in 130 s with 6 stops. The simpler follower in `drive.py --controller line` has not been run on the car |
 | Camera calibration from the car's outline (scale, height, tilt) | Tried on the real camera at night and failed: the car's dark nose and tail vanish into the dark floor. Needs daylight or a lamp |
 | Calibration moves (speed, delay, turning radius) | Run on the car in two unattended sessions (`autocal.py`): full-lock radius about 0.19 m left and 0.18 m right, 0.52 m/s at the cruising throttle |
 | Unattended calibration: the car drives itself to where each move fits and stays inside a marked area | Verified on the car (three sessions), including getting itself out of a corner; safety checks also run in simulation in the tests |
 | Turning on the spot: back and forth on opposite locks, half-radius legs started on the lock | Verified on the car: a half turn keeps both ends of the car within 100 to 125 px (about 16 to 19 cm) of where it started, against about 280 px for a full-lock U-turn, in 6 to 7 s |
 | Stopping when the driving process gets Ctrl+C | Verified on the car: the process exits 0.23 s after the signal and the car is at rest 0.41 s after it. Esc not yet tested |
-| Demonstration recording and CNN behaviour cloning | Implemented; works end to end on a drawn track, no real data collected yet |
+| CNN steering learned from the tape follower (behaviour cloning, four DAgger rounds) | Verified on the car: the network steered for about 22 laps while the follower kept throttle, stop checks and recovery. 27,908 samples recorded. On a session it never saw, the network picks the follower's steering in 93% of frames; all but 1 of 399 misses are straight against a turn, not left against right. It has not driven without the follower's safety checks, nor on a second track |
 | Simulator and sampling-based MPC planner | Working in simulation; car model fitted to real driving logs (`fit_sim.py`), on which the planner succeeds in 30 of 30 scenes |
-| Coping with daylight and night: settled exposure, an empty-track frame that follows the light | Implemented and tested on recorded daytime frames; not yet driven in daylight |
+| Coping with daylight and night: settled exposure, an empty-track frame that follows the light | Driven in daylight and at dusk. The colour ranges still had to be retuned by hand between the two |
 | Start help for a weak car: kick with the wheels straight, harder in reverse and when not moving | Run on the car in `autocal.py`: the first kick broke it away in all 36 starts of the turning test, at full lock and in reverse, at 37% battery. Not yet run in `drive.py` |
-| Tape guide (`capture.py live`, `capture.py guide`) | Computed from the allowed area and the measured turning radius; no tape down yet |
+| Tape guide (`capture.py live`, `capture.py guide`) | Computed from the allowed area and the measured turning radius. The track that was laid was taped by hand, not from the guide |
+| Learned car finder (`mustang/posenet.py`, 408,000 parameters): position and heading straight from the camera frame, no colour ranges to tune | Trained on 5,654 recorded frames labelled by the colour detector, scored on a dusk session kept out of training (1,373 frames): car found in every frame, position a median 0.9 px from the colour detector's (95% within 2.7 px), heading a median 1.3 degrees off (90% within 4). It also finds the car in all 305 recorded frames where the colour detector lost it. 19 ms per frame on four CPU cores. Same room, camera position and car markings as its training data; not yet run on the live camera or used for driving |
 | MLP policy distilled from the planner (DAgger) | Trained in simulation; reaches about 73% success against the planner's 99%, so not yet a usable replacement |
 | Open-vocabulary object detection, language commands | Planned |
 
@@ -83,6 +84,8 @@ This is a work in progress. What is and is not done:
 | `selfcheck.py` | Runs the whole pipeline on a drawn track, no hardware |
 | `sync.py` | Moves recordings and weights between machines through a private repo |
 | `train_bc.py` | Trains the CNN on recorded demonstrations |
+| `mustang/posenet.py`, `train_pose.py` | A small network that finds the car in a camera frame, and its training on recorded frames |
+| `pose_check.py` | Runs that network next to the colour detector on the camera or a recording; sends nothing to the car |
 | `train_policy.py` | Trains the MLP in simulation by imitating the planner |
 | `fit_sim.py` | Fits the simulator's car model to real driving logs |
 | `wasd.py`, `car_probe.py`, `ble_scan.py` | Keyboard driving and BLE diagnostics |
@@ -172,7 +175,8 @@ state) and is the thing to fix.
 1. Run perception and the line follower on the real camera and car.
 2. Record demonstrations and train the CNN policy on them.
 3. Fit the simulator to real driving logs.
-4. Replace the sticker and the cloth with a learned pose tracker.
+4. Drive with the learned car finder in place of the colour detector, then
+   train it on the car without the sticker and the cloth.
 5. Open-vocabulary object detection and a local language model, so the car
    can be told "go from the box to the shampoo bottle".
 
