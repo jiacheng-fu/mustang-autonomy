@@ -9,6 +9,14 @@ Bluetooth Low Energy protocol recovered by reverse-engineering the vendor app.
 The car is unmodified apart from a sticker on its hood and a piece of cloth
 taped to its roof.
 
+![The car lapping a taped loop with a neural network steering](docs/demo.gif)
+
+One lap of a hand-taped loop, three times real speed. A small CNN picks the
+steering from the camera's view of the tape (the L / - / R boxes show what it
+sent); the throttle bursts and the safety stops come from the classical
+follower it learned from. The green marker is the learned car finder, run on
+the recording afterwards: it has not yet been used for driving.
+
 ```
 webcam ──> perception ──────────> controller ──────────> BLE driver ──> car
 720p30     tape mask, car pose,   teleop | line follower   25 Hz, 8-byte
