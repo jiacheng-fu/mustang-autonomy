@@ -25,18 +25,28 @@ OUT = CALIB / "sim_fit.json"
 SCALE = 0x50          # throttle 1.0 in the logs is this offset from neutral
 WINDOW, DT = 1.0, 1 / 60
 
+# The car model. Along its heading the car feels the motor's push, a constant friction and a drag
+# that grows with speed:
+#     dv/dt = gain * throttle - fric * sign(v) - v / tau
+# and from rest it only moves if the push beats stick * fric. One rule covers cruising, coasting
+# (throttle 0), and short bursts with a throttle between them too weak to move the car.
 # name: (start, low, high). Speeds in px/s, radii in px, times in s.
 PARAMS = {
-    "delay": (0.20, 0.0, 0.5),       # command to the wheels pushing
+    "delay": (0.15, 0.0, 0.5),       # command to the wheels pushing
     "delay_steer": (0.10, 0.0, 0.5),
-    "tau": (0.6, 0.05, 2.5),         # first-order pick-up of speed under throttle
-    "coast": (300.0, 30.0, 1200.0),  # deceleration with the throttle off, px/s^2
-    "v28": (270.0, 50.0, 600.0),     # steady speed at offset 0x28
-    "slope": (15.0, 0.0, 40.0),      # extra px/s per unit of offset above 0x28
-    "rev": (0.8, 0.2, 1.5),          # reverse speed as a fraction of forward
+    "tau": (1.0, 0.1, 4.0),          # drag: speed / tau is lost per second
+    "fric": (200.0, 20.0, 800.0),    # constant friction, px/s^2
+    "gain": (13.0, 3.0, 40.0),       # push per unit of throttle offset, px/s^2
+    "stick": (1.2, 1.0, 2.5),        # friction from rest, as a multiple of fric
+    "rev": (0.8, 0.2, 1.5),          # reverse push as a fraction of forward
     "r_left": (125.0, 60.0, 250.0),
     "r_right": (125.0, 60.0, 250.0),
 }
+
+
+def steady(p, offset, power=1.0):
+    """Speed the model settles at with this throttle offset held (px/s)."""
+    return max(0.0, p["tau"] * (power * p["gain"] * offset - p["fric"]))
 
 
 def default_logs():
@@ -62,11 +72,13 @@ def load(paths):
                 keep[b] = False
         parts.append(dict(t=t + offset, x=np.where(keep, x, np.nan), y=np.where(keep, y, np.nan),
                           h=d["heading"].astype(float), steer=d["steer"].astype(float),
-                          u=np.rint(d["throttle"].astype(float) * SCALE), name=p.name))
+                          u=np.rint(d["throttle"].astype(float) * SCALE),
+                          log=np.full(len(t), len(parts)),
+                          name=p.parent.parent.name if p.name == "log.npz" else p.stem))
         offset = parts[-1]["t"][-1] + 1e5
     if not parts:
         raise SystemExit("no driving logs")
-    return {k: np.concatenate([p[k] for p in parts]) for k in ("t", "x", "y", "h", "steer", "u")}, \
+    return {k: np.concatenate([p[k] for p in parts]) for k in ("t", "x", "y", "h", "steer", "u", "log")}, \
         [p["name"] for p in parts]
 
 
@@ -111,7 +123,8 @@ def command(L, times):
     return L["steer"][idx], L["u"][idx]
 
 
-def simulate(L, s, p, state0):
+def simulate(L, s, p, state0, power=1.0):
+    """Run the model for one window from each start row. power: per-window scale on the motor's push."""
     x, y, h, v = (a.copy() for a in state0)
     t0 = L["t"][s]
     n = int(round(WINDOW / DT))
@@ -120,11 +133,12 @@ def simulate(L, s, p, state0):
         now = t0 + k * DT
         _, u = command(L, now - p["delay"])
         steer, _ = command(L, now - p["delay_steer"])
-        d = np.sign(u)
-        target = d * np.maximum(0.0, p["v28"] + p["slope"] * (np.abs(u) - 0x28)) * np.where(d < 0, p["rev"], 1.0)
-        on = u != 0
-        coasting = np.sign(v) * np.maximum(0.0, np.abs(v) - p["coast"] * DT)
-        v = np.where(on, v + (target - v) * min(1.0, DT / p["tau"]), coasting)
+        thrust = power * p["gain"] * u * np.where(u < 0, p["rev"], 1.0)
+        hold = np.abs(thrust) <= p["fric"] * p["stick"]       # too weak to start the car, or to turn it round
+        rolling = v + (thrust - np.sign(v) * (p["fric"] + np.abs(v) / p["tau"])) * DT
+        rolling = np.where((rolling * v < 0) & hold, 0.0, rolling)   # friction stops it; it does not push it back
+        starting = np.where(hold, 0.0, (thrust - np.sign(thrust) * p["fric"]) * DT)
+        v = np.where(v != 0, rolling, starting)
         r = np.where(steer < 0, p["r_left"], p["r_right"])
         h = h + v / r * steer * DT
         x = x + v * np.cos(h) * DT
@@ -134,9 +148,9 @@ def simulate(L, s, p, state0):
     return mids, (x, y)
 
 
-def errors(L, s, p, state0):
+def errors(L, s, p, state0, power=1.0):
     """Distance in px between where the model and the car were, half way and at the end."""
-    (mx, my), (ex, ey) = simulate(L, s, p, state0)
+    (mx, my), (ex, ey) = simulate(L, s, p, state0, power)
     out = []
     for frac, (px, py) in ((0.5, (mx, my)), (1.0, (ex, ey))):
         tt = L["t"][s] + frac * WINDOW
@@ -147,25 +161,41 @@ def errors(L, s, p, state0):
     return np.array(out)
 
 
-def loss(L, s, p, state0):
-    e = errors(L, s, p, state0)
+def loss(L, s, p, state0, power=1.0):
+    e = errors(L, s, p, state0, power)
     e = e[np.isfinite(e)]
     return float(np.mean(np.where(e < 30, e**2 / 60, e - 15)))  # Huber: misreads count less
 
 
-def fit(L, s, state0, sweeps=4, steps=13):
-    p = {k: v[0] for k, v in PARAMS.items()}
+def fit(L, s, state0, sweeps=4, steps=13, power=1.0, start=None):
+    p = dict(start) if start else {k: v[0] for k, v in PARAMS.items()}
     span = {k: (hi - lo) / 2 for k, (_, lo, hi) in PARAMS.items()}
-    best = loss(L, s, p, state0)
+    best = loss(L, s, p, state0, power)
     for _ in range(sweeps):
         for k, (_, lo, hi) in PARAMS.items():
             for value in np.linspace(max(lo, p[k] - span[k]), min(hi, p[k] + span[k]), steps):
                 trial = dict(p, **{k: float(value)})
-                f = loss(L, s, trial, state0)
+                f = loss(L, s, trial, state0, power)
                 if f < best:
                     best, p = f, trial
             span[k] /= 2.5
     return p, best
+
+
+def fit_power(L, s, state0, p, n_logs, least=40):
+    """How hard the motor pushed in each log, relative to the model: the battery drains over a
+    session and the same throttle then gives less. One number per log, 1.0 where there is too
+    little driving to tell."""
+    which = L["log"][s]
+    power = np.ones(n_logs)
+    for i in range(n_logs):
+        m = which == i
+        if m.sum() < least:
+            continue
+        sub = tuple(a[m] for a in state0)
+        tries = np.linspace(0.5, 1.6, 23)
+        power[i] = tries[int(np.argmin([loss(L, s[m], p, sub, k) for k in tries]))]
+    return power
 
 
 def main():
@@ -186,36 +216,56 @@ def main():
 
     from mustang.vision import Colors
     px_per_m = Colors.load().px_per_m or 650.0
+
+    # The model for an average session, then each session's motor power, then the model again.
     p, _ = fit(L, train, st_train)
+    power = fit_power(L, train, st_train, p, len(names))
+    p, _ = fit(L, train, st_train, sweeps=3, power=power[L["log"][train]], start=p)
+    power = fit_power(L, train, st_train, p, len(names))
+    typical = float(np.median(power[power != 1.0])) if (power != 1.0).any() else 1.0
+    power, p["gain"] = power / typical, p["gain"] * typical   # power 1.0 is the typical session
 
     # The simulator's guesses, in pixels, for comparison: CarParams in metres.
     from mustang.sim import CarParams
     g = CarParams()
-    guess = dict(p, delay=g.delay_ticks * g.dt, delay_steer=g.delay_ticks * g.dt, tau=g.tau_v,
-                 coast=g.v_max * px_per_m / g.tau_v, v28=g.v_max * px_per_m, slope=0.0, rev=1.0,
+    v = g.v_max * px_per_m
+    guess = dict(p, delay=g.delay_ticks * g.dt, delay_steer=g.delay_ticks * g.dt, tau=g.tau_v, fric=0.0,
+                 gain=v / g.tau_v / 0x2A, stick=1.0, rev=1.0,
                  r_left=g.turn_radius * px_per_m, r_right=g.turn_radius * px_per_m)
-    for label, q in (("fitted", p), ("current guesses", guess)):
-        e = errors(L, test, q, st_test)
-        print(f"{label:16s} after 0.5 s: median {np.nanmedian(e[0]):5.1f} px, 90% within {np.nanpercentile(e[0], 90):5.1f}; "
+    for label, q, k in (("fitted", p, power[L["log"][test]]), ("fitted, one power for all", p, 1.0),
+                        ("first guesses", guess, 1.0)):
+        e = errors(L, test, q, st_test, k)
+        print(f"{label:26s} after 0.5 s: median {np.nanmedian(e[0]):5.1f} px, 90% within {np.nanpercentile(e[0], 90):5.1f}; "
               f"after 1 s: median {np.nanmedian(e[1]):5.1f} px, 90% within {np.nanpercentile(e[1], 90):5.1f}")
 
-    cruise = p["v28"] + p["slope"] * (0x2A - 0x28)
+    cruise = steady(p, 0x2A)
     rows = [("delay, throttle", f"{p['delay']:.2f} s"), ("delay, steering", f"{p['delay_steer']:.2f} s"),
-            ("speed pick-up time constant", f"{p['tau']:.2f} s"),
-            ("coasting deceleration", f"{p['coast']:.0f} px/s^2 ({p['coast'] / px_per_m:.2f} m/s^2)"),
-            ("steady speed at 0x28", f"{p['v28']:.0f} px/s ({p['v28'] / px_per_m:.2f} m/s)"),
+            ("drag time constant", f"{p['tau']:.2f} s"),
+            ("friction", f"{p['fric']:.0f} px/s^2 ({p['fric'] / px_per_m:.2f} m/s^2)"),
+            ("push per unit of throttle", f"{p['gain']:.1f} px/s^2"),
+            ("weakest throttle that keeps it rolling", f"0x{int(np.ceil(p['fric'] / p['gain'])):02X}"),
+            ("weakest throttle that starts it", f"0x{int(np.ceil(p['fric'] * p['stick'] / p['gain'])):02X}"),
+            ("steady speed at 0x28", f"{steady(p, 0x28):.0f} px/s ({steady(p, 0x28) / px_per_m:.2f} m/s)"),
             ("steady speed at 0x2A", f"{cruise:.0f} px/s ({cruise / px_per_m:.2f} m/s)"),
-            ("per unit of throttle above 0x28", f"{p['slope']:.1f} px/s"),
-            ("reverse speed vs forward", f"{p['rev']:.2f}"),
+            ("steady speed at 0x30", f"{steady(p, 0x30):.0f} px/s ({steady(p, 0x30) / px_per_m:.2f} m/s)"),
+            ("reverse push vs forward", f"{p['rev']:.2f}"),
             ("full-lock radius, left", f"{p['r_left']:.0f} px ({p['r_left'] / px_per_m:.3f} m)"),
             ("full-lock radius, right", f"{p['r_right']:.0f} px ({p['r_right'] / px_per_m:.3f} m)")]
     for k, v in rows:
-        print(f"  {k:34s} {v}")
+        print(f"  {k:40s} {v}")
+    print("  motor power by log (1.0 = typical; the battery drains within and between sessions):")
+    counts = np.bincount(L["log"][s], minlength=len(names))
+    for name, k, c in zip(names, power, counts):
+        print(f"    {name:38s} {k:.2f}   ({c} stretches)")
     car = {"v_max": round(cruise / px_per_m, 3), "tau_v": round(p["tau"], 3),
            "turn_radius": round((p["r_left"] + p["r_right"]) / 2 / px_per_m, 3),
-           "delay_ticks": int(round(p["delay"] / CarParams().dt)), "coast": round(p["coast"] / px_per_m, 3)}
+           "delay_ticks": int(round(p["delay"] / CarParams().dt)),
+           "coast": round((p["fric"] + 0.5 * cruise / p["tau"]) / px_per_m, 3),
+           "friction": round(p["fric"] / px_per_m, 3)}
     OUT.write_text(json.dumps({"px": {k: round(v, 3) for k, v in p.items()}, "px_per_m": px_per_m,
-                               "car_params": car, "logs": names, "stretches": int(len(s))}, indent=1))
+                               "car_params": car, "logs": names,
+                               "power": {n: round(float(k), 3) for n, k in zip(names, power)},
+                               "stretches": int(len(s))}, indent=1))
     print(f"CarParams.fitted(): {car}\n-> {OUT}")
     print("Metres use px_per_m from vision.json; the camera's tilt makes that scale vary across the "
           "view, so they are approximate until the camera is calibrated.")

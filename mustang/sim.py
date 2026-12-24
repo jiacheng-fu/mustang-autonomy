@@ -20,6 +20,9 @@ class CarParams:
     delay_ticks: int = 3       # camera + BLE latency, in control periods
     radius: float = 0.06       # collision radius of the car (m)
     coast: float | None = None  # deceleration with the throttle off (m/s^2); None: same lag as speeding up
+    # Constant friction (m/s^2). With it, speed follows dv/dt = push - friction - v / tau_v, the
+    # model fit_sim.py fits: the car coasts to a stop and reversing against its motion is abrupt.
+    friction: float | None = None
 
     @classmethod
     def fitted(cls, path=Path(__file__).parent.parent / "data" / "calib" / "sim_fit.json"):
@@ -41,6 +44,14 @@ def step(state, action, p):
     """Advance state(s) [..., 4] = x, y, heading, speed by one tick."""
     x, y, th, v = np.moveaxis(state, -1, 0)
     drive = DRIVE[action]
+    if p.friction is not None:
+        push = drive * (p.v_max / p.tau_v + p.friction)   # what holds v_max against friction and drag
+        way = np.where(v != 0, np.sign(v), drive)         # friction opposes motion, or the push from rest
+        v_next = v + (push - way * p.friction - v / p.tau_v) * p.dt
+        v_next = np.where((drive == 0) & (v_next * v <= 0), 0.0, v_next)   # friction stops, never reverses
+        v = v_next
+        th = th + v / p.turn_radius * STEER[action] * p.dt
+        return np.stack([x + v * np.cos(th) * p.dt, y + v * np.sin(th) * p.dt, th, v], -1)
     v_next = v + (drive * p.v_max - v) * (p.dt / p.tau_v)
     if p.coast is not None:  # the real car rolls to a stop at a steady deceleration
         v_next = np.where(drive == 0, np.sign(v) * np.maximum(0.0, np.abs(v) - p.coast * p.dt), v_next)

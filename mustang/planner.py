@@ -17,15 +17,24 @@ def goal_error(xy, target):
     return np.maximum(np.hypot(xy[..., 0] - tx, xy[..., 1] - ty) - tr - STANDOFF, 0)
 
 
+def horizon(params):
+    """How far ahead to plan (s): about three U-turns at full lock, and never under 3.2 s.
+
+    Turning round is the slowest thing the car does, and a plan too short to contain one gets
+    stuck circling. Measured on cars fitted to real driving, with a 60 s limit to visit two
+    objects: a car that makes a U-turn in 1.1 s reached both in 9 of 30 scenes looking 1.9 s
+    ahead and in 30 of 30 at 3.2 s; a slower one (2.1 s per U-turn) in 43 of 60 at 5.4 s, 56 at
+    6.3 s and 60 of 60 at 7.4 s.
+    """
+    u_turn = np.pi * params.turn_radius / params.v_max
+    return max(3.2, 2.0 * params.tau_v, 3.3 * u_turn)
+
+
 class SamplingMPC:
     def __init__(self, params, world, samples=512, blocks=8, block_len=None,
                  temperature=0.3, seed=0):
         if block_len is None:
-            # Look ahead at least 3.2 s, and twice the time the car takes to pick up speed. On the
-            # car fitted to real driving (1.0 s to speed up, 0.19 m turns) a 1.9 s horizon reached
-            # both objects in 9 of 30 scenes, 2.9 s in 29 and 3.2 s in 30; turning round at
-            # 0.19 m takes longer than speeding up does.
-            block_len = max(5, round(max(3.2, 2.0 * params.tau_v) / (blocks * params.dt)))
+            block_len = max(5, round(horizon(params) / (blocks * params.dt)))
         self.p, self.world = params, world
         self.K, self.B, self.L = samples, blocks, block_len
         self.temperature = temperature
