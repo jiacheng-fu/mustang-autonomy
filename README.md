@@ -42,7 +42,7 @@ This is a work in progress. What is and is not done:
 | Turning on the spot: back and forth on opposite locks, half-radius legs started on the lock | Verified on the car: a half turn keeps both ends of the car within 100 to 125 px (about 16 to 19 cm) of where it started, against about 280 px for a full-lock U-turn, in 6 to 7 s |
 | Stopping when the driving process gets Ctrl+C | Verified on the car: the process exits 0.23 s after the signal and the car is at rest 0.41 s after it. Esc not yet tested |
 | CNN steering learned from the tape follower (behaviour cloning, four DAgger rounds) | Verified on the car: the network steered for about 22 laps while the follower kept throttle, stop checks and recovery. 27,908 samples recorded. On a session it never saw, the network picks the follower's steering in 93% of frames; all but 1 of 399 misses are straight against a turn, not left against right. It has not driven without the follower's safety checks, nor on a second track |
-| Simulator and sampling-based MPC planner | Working in simulation; car model fitted to real driving logs (`fit_sim.py`), on which the planner succeeds in 30 of 30 scenes |
+| Simulator and sampling-based MPC planner | Working in simulation. The car model (push, friction, drag, and a motor power per recording) is fitted to real driving logs with `fit_sim.py`: a median 14 px off after one second on stretches it never saw. On that car the planner reaches both objects in 60 of 60 random scenes |
 | Coping with daylight and night: settled exposure, an empty-track frame that follows the light | Driven in daylight and at dusk. The colour ranges still had to be retuned by hand between the two |
 | Start help for a weak car: kick with the wheels straight, harder in reverse and when not moving | Run on the car in `autocal.py`: the first kick broke it away in all 36 starts of the turning test, at full lock and in reverse, at 37% battery. Not yet run in `drive.py` |
 | Tape guide (`capture.py live`, `capture.py guide`) | Computed from the allowed area and the measured turning radius. The track that was laid was taped by hand, not from the guide |
@@ -154,22 +154,34 @@ visit two named objects in order in a 1.2 x 0.7 m arena without touching
 anything.
 
 `CarParams()` holds the first guesses; `CarParams.fitted()` holds values that
-`fit_sim.py` fitted to real driving: keyboard laps and three unattended
-calibration sessions over two nights, 2,674 one-second stretches, at battery
-levels from 81% down to 13%. It runs the model through each stretch and tunes
-it until it ends where the car did: after one second it is off by a median
-23 px (about 3.5 cm), 90% within 62 px. The fit: a full-lock radius of about
-0.19 m left and 0.18 m right (the guess was 0.25), a time constant of 1.0 s to
-pick up speed (0.15), coasting to a stop at about 0.55 m/s^2, a steady
-0.52 m/s at the cruising throttle, reverse at 0.86 of that, and about 0.1 s of
-delay before the speed or the steering changes. Metres use a provisional
-camera scale.
+`fit_sim.py` fitted to real driving: keyboard laps, unattended calibration
+sessions and 32 laps of a taped loop, 14,281 one-second stretches in all. It
+runs the model through each stretch and tunes it until it ends where the car
+did.
 
-The planner needs to look further ahead for the real car than for the
-guesses, mostly because turning round at 0.19 m takes a while: on the fitted
-car a 1.9 s horizon reached both objects in 9 of 30 random scenes, 2.9 s in
-29 and 3.2 s in all 30 (median 14 simulated seconds, 60 s limit). It now looks
-ahead at least 3.2 s; the guessed car does 15 of 15 that way.
+The car is modelled along its heading as the motor's push, minus a constant
+friction, minus a drag that grows with speed, and from rest it moves only if
+the push beats the friction. An earlier version treated any throttle as the
+motor winning, which fitted steady cruising well and then fell apart on the
+taped loop, where the car is driven in short strong bursts with a throttle
+between them too weak to move it: that model read the bursts as a car with
+half its real top speed. Each recording also gets its own motor power, since
+the same throttle gives less as the battery drains.
+
+On stretches the fit never saw, the model is off by a median 14 px (about
+2 cm) after one second, 90% within 36 px. With a single motor power for every
+recording it is 22 px, and with the first guesses 136 px. The fitted powers
+fall steadily through the afternoon of laps, from 1.17 times typical in the
+first session to 0.74 in the last, which is the battery. At typical power the
+fit gives a full-lock radius of about 0.17 m (the guess was 0.25), friction of
+0.38 m/s^2, a steady 0.26 m/s at the cruising throttle, and 0.18 s of delay
+before a throttle change is felt. A throttle offset under 0x12 does not keep
+the car rolling. Metres use a provisional camera scale.
+
+The planner has to look far enough ahead to contain a turn round, the slowest
+thing the car does. It now plans about three U-turns ahead (`planner.horizon`):
+7 s for this car. On 60 random scenes, with 60 s to visit both objects, it
+reached both in 43 looking 5.4 s ahead, 56 at 6.3 s and all 60 at 7.4 s.
 
 Distilling the planner into the MLP does not work well yet. Over 300 scenes
 per round the planner succeeded in 99%, while the network driving on its own

@@ -25,9 +25,10 @@ def _block(i, o, stride=1, dilation=1):
 class PoseNet(nn.Module):
     def __init__(self, width=96):
         super().__init__()
+        a, b = max(8, width // 3), max(16, 2 * width // 3)   # 32 and 64 at the full width of 96
         self.body = nn.Sequential(
-            _block(3, 32, 2), _block(32, 64, 2),
-            _block(64, width), _block(width, width, dilation=2), _block(width, width, dilation=4),
+            _block(3, a, 2), _block(a, b, 2),
+            _block(b, width), _block(width, width, dilation=2), _block(width, width, dilation=4),
             _block(width, width, dilation=2), _block(width, width),
         )
         self.head = nn.Conv2d(width, 5, 1)
@@ -58,8 +59,9 @@ class PoseTracker:
         self.cv2 = cv2
         self.device = device or ("cuda" if torch.cuda.is_available()
                                  else "mps" if torch.backends.mps.is_available() else "cpu")
-        self.net = PoseNet().to(self.device).eval()
-        self.net.load_state_dict(torch.load(weights, map_location=self.device, weights_only=True))
+        state = torch.load(weights, map_location=self.device, weights_only=True)
+        self.net = PoseNet(state["head.weight"].shape[1]).to(self.device).eval()   # width from the file
+        self.net.load_state_dict(state)
         self.threshold = threshold
 
     @torch.no_grad()

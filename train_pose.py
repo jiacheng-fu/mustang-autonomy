@@ -142,6 +142,68 @@ def score(net, images, poses, device):
     return conf, ex, eh
 
 
+def summary(conf, ex, eh):
+    """Scores on held-out frames as a dict: found rate, position (px) and heading (degrees) errors."""
+    found = conf >= 0.3
+    if not found.any():
+        return {"found": 0.0, "pos_median": float("nan"), "pos_95": float("nan"),
+                "heading_median": float("nan"), "heading_90": float("nan")}
+    return {"found": float(found.mean()), "pos_median": float(np.median(ex[found])),
+            "pos_95": float(np.percentile(ex[found], 95)), "heading_median": float(np.median(eh[found])),
+            "heading_90": float(np.percentile(eh[found], 90))}
+
+
+def distill_loss(out, taught, there, ix, iy):
+    """Match a larger network: its confidence map everywhere, and its position and heading in the
+    cell that holds the car. Only that cell: elsewhere the larger network was never trained on
+    those outputs, and copying them teaches noise (measurably worse headings)."""
+    n = max(int(there.sum()), 1)
+    heat = nn.functional.binary_cross_entropy_with_logits(out[:, 0], taught[:, 0].sigmoid(), reduction="sum")
+    rows = torch.arange(len(out), device=out.device)
+    rest = ((out[rows, 1:, iy, ix] - taught[rows, 1:, iy, ix]).abs().sum(1) * there).sum()
+    return (heat + rest) / n
+
+
+def fit(net, images, poses, epochs, batch_size, device, held=None, teacher=None, log=print):
+    """Train net on frames already on the device. held: (images, poses) to score on now and then.
+    teacher: a trained network whose output the new one also learns to match (distillation)."""
+    net = net.to(device)
+    steps = epochs * math.ceil(len(images) / batch_size)
+    opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps)
+    scaler = torch.amp.GradScaler(enabled=device == "cuda")
+    if teacher is not None:
+        teacher = teacher.to(device).eval()
+
+    for epoch in range(epochs):
+        net.train()
+        total, began = 0.0, time.time()
+        for idx in torch.randperm(len(images), device=device).split(batch_size):
+            x, *targets = batch(images, poses, idx, train=True)
+            with torch.autocast(device, enabled=device == "cuda"):
+                out = net(x)
+                if teacher is not None:
+                    with torch.no_grad():
+                        taught = teacher(x)
+            loss = loss_fn(out.float(), *targets)
+            if teacher is not None:
+                loss = loss + distill_loss(out.float(), taught.float(), *targets[1:4])
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
+            sched.step()
+            total += loss.item() * len(idx)
+        line = f"epoch {epoch + 1}: loss {total / len(images):.3f}, {time.time() - began:.0f} s"
+        if held and (epoch % 5 == 4 or epoch == epochs - 1):
+            r = summary(*score(net, *held, device))
+            line += (f" | unseen session: found {r['found']:.1%}, position median {r['pos_median']:.1f} px,"
+                     f" 95% within {r['pos_95']:.1f} px, heading median {r['heading_median']:.1f} deg,"
+                     f" 90% within {r['heading_90']:.1f} deg")
+        log(line, flush=True)
+    return net
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("folders", nargs="+")
@@ -150,6 +212,7 @@ def main():
     ap.add_argument("--out", default="data/models/pose_net.pt")
     ap.add_argument("--epochs", type=int, default=25)
     ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--width", type=int, default=96, help="channels; smaller is faster and less exact")
     args = ap.parse_args()
     torch.manual_seed(0)
 
@@ -167,34 +230,7 @@ def main():
         ti, tp = torch.from_numpy(ti), torch.from_numpy(tp)   # scored from main memory, a batch at a time
         print(f"held out for scoring: {len(ti)} frames from {len(held)} folder(s)")
 
-    net = PoseNet().to(device)
-    steps = args.epochs * math.ceil(len(images) / args.batch)
-    opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps)
-    scaler = torch.amp.GradScaler(enabled=device == "cuda")
-
-    for epoch in range(args.epochs):
-        net.train()
-        total, began = 0.0, time.time()
-        for idx in torch.randperm(len(images), device=device).split(args.batch):
-            x, *targets = batch(images, poses, idx, train=True)
-            with torch.autocast(device, enabled=device == "cuda"):
-                out = net(x)
-            loss = loss_fn(out.float(), *targets)
-            opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
-            scaler.step(opt)
-            scaler.update()
-            sched.step()
-            total += loss.item() * len(idx)
-        line = f"epoch {epoch + 1}: loss {total / len(images):.3f}, {time.time() - began:.0f} s"
-        if held and (epoch % 5 == 4 or epoch == args.epochs - 1):
-            conf, ex, eh = score(net, ti, tp, device)
-            found = conf >= 0.3
-            line += (f" | unseen session: found {found.mean():.1%}, position median {np.median(ex[found]):.1f} px,"
-                     f" 95% within {np.percentile(ex[found], 95):.1f} px, heading median {np.median(eh[found]):.1f} deg,"
-                     f" 90% within {np.percentile(eh[found], 90):.1f} deg")
-        print(line, flush=True)
+    net = fit(PoseNet(args.width), images, poses, args.epochs, args.batch, device, held and (ti, tp))
 
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     torch.save(net.cpu().state_dict(), args.out)

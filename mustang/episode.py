@@ -21,6 +21,7 @@ def run_episode(world, start, targets, params=CarParams(), policy=None, seed=0,
     data, frames = [], []
     result = {"success": False, "reason": "timeout", "time": TIMEOUT_S}
     queue = list(targets)
+    last = STOP
 
     for tick in range(int(TIMEOUT_S / params.dt)):
         if goal_error(plant.state[:2], world.objects[queue[0]]) == 0:
@@ -32,13 +33,14 @@ def run_episode(world, start, targets, params=CarParams(), policy=None, seed=0,
                 break
         predicted = plant.predicted()
         label = teacher.act(predicted, world.objects[queue[0]]) if teacher else None
-        action = label if policy is None else policy.act(predicted, queue[0], world)
+        action = label if policy is None else policy.act(predicted, queue[0], world, last)
         if teacher:
             teacher.last = action
-            data.append((features(predicted, queue[0], world), label))
+            data.append((features(predicted, queue[0], world, last), label))
         if record:
             frames.append((plant.state.copy(), queue[0], teacher.paths if teacher else None))
         plant.apply(action)
+        last = action
         if world.clearance(plant.state[:2], params.radius) < 0:
             result = {"success": False, "reason": "collision", "time": tick * params.dt}
             break
