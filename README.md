@@ -46,8 +46,8 @@ This is a work in progress. What is and is not done:
 | Coping with daylight and night: settled exposure, an empty-track frame that follows the light | Driven in daylight and at dusk. The colour ranges still had to be retuned by hand between the two |
 | Start help for a weak car: kick with the wheels straight, harder in reverse and when not moving | Run on the car in `autocal.py`: the first kick broke it away in all 36 starts of the turning test, at full lock and in reverse, at 37% battery. Not yet run in `drive.py` |
 | Tape guide (`capture.py live`, `capture.py guide`) | Computed from the allowed area and the measured turning radius. The track that was laid was taped by hand, not from the guide |
-| Learned car finder (`mustang/posenet.py`, 408,000 parameters): position and heading straight from the camera frame, no colour ranges to tune | Trained on 5,654 recorded frames labelled by the colour detector, scored on a dusk session kept out of training (1,373 frames): car found in every frame, position a median 0.9 px from the colour detector's (95% within 2.7 px), heading a median 1.3 degrees off (90% within 4). It also finds the car in all 305 recorded frames where the colour detector lost it. 19 ms per frame on four CPU cores. Same room, camera position and car markings as its training data; not yet run on the live camera or used for driving |
-| MLP policy distilled from the planner (DAgger) | Trained in simulation; reaches about 73% success against the planner's 99%, so not yet a usable replacement |
+| Learned car finder (`mustang/posenet.py`, 408,000 parameters): position and heading straight from the camera frame, no colour ranges to tune | Trained on 5,654 recorded frames labelled by the colour detector, scored on a dusk session kept out of training (1,373 frames): car found in every frame, position a median 0.9 px from the colour detector's (95% within 2.7 px), heading a median 1.3 degrees off (90% within 4). It also finds the car in all 305 recorded frames where the colour detector lost it. 17 ms per frame on four CPU cores; a half-width 8-bit copy takes 1.8 ms in 117 kB ([below](#making-the-car-finder-small)). Same room, camera position and car markings as its training data; not yet run on the live camera or used for driving |
+| MLP policy distilled from the planner (DAgger) | Trained in simulation; on the refitted car it reaches 72% success against the planner's 98%, so not yet a usable replacement |
 | Open-vocabulary object detection, language commands | Planned |
 
 ## The interesting constraints
@@ -94,6 +94,7 @@ This is a work in progress. What is and is not done:
 | `train_bc.py` | Trains the CNN on recorded demonstrations |
 | `mustang/posenet.py`, `train_pose.py` | A small network that finds the car in a camera frame, and its training on recorded frames |
 | `pose_check.py` | Runs that network next to the colour detector on the camera or a recording; sends nothing to the car |
+| `compress_pose.py` | The width, distillation, pruning and 8-bit study of that network |
 | `train_policy.py` | Trains the MLP in simulation by imitating the planner |
 | `fit_sim.py` | Fits the simulator's car model to real driving logs |
 | `wasd.py`, `car_probe.py`, `ble_scan.py` | Keyboard driving and BLE diagnostics |
@@ -183,12 +184,57 @@ thing the car does. It now plans about three U-turns ahead (`planner.horizon`):
 7 s for this car. On 60 random scenes, with 60 s to visit both objects, it
 reached both in 43 looking 5.4 s ahead, 56 at 6.3 s and all 60 at 7.4 s.
 
-Distilling the planner into the MLP does not work well yet. Over 300 scenes
-per round the planner succeeded in 99%, while the network driving on its own
-reached 73 to 75% after two rounds of DAgger and stopped improving. It agrees
-with the planner's action on only about 55% of states, which is partly
-expected (the planner samples, so its choices are not a clean function of the
-state) and is the thing to fix.
+Distilling the planner into the MLP does not work yet. On the refitted car
+the planner succeeds in 98% of training scenes; the network, after four rounds
+of DAgger, reaches both objects in 72% of 120 new scenes, and most failures
+are collisions. Two things were tried and made it worse. Giving the network
+its own last action as an input raised its agreement with the planner's
+labels and dropped its success to 66%: it learns to repeat itself. Training
+longer with a wider network peaked at 69% in round three and then fell to 50
+to 63% as timeouts replaced collisions. The network never fits more than
+about 73% of the labels it is trained on, and less each round. The planner
+samples, so in the same state it can label two different actions, and a
+network asked to match both learns neither. That is the thing to fix: labels
+that are a consistent function of the state.
+
+## Making the car finder small
+
+`compress_pose.py` takes the learned car finder and tries four ways of making
+it cheaper: fewer channels, distillation from the full network, pruning, and
+8-bit weights. Every version is scored on the same recording session, which
+none of them trained on (1,373 frames), and timed on four CPU threads with
+ONNX Runtime. All of them find the car in every frame.
+
+![Error against CPU time for each version of the car finder](docs/compression.png)
+
+| Network | CPU time per frame | File | Position, median / 95% | Heading, median / 90% |
+|---|---|---|---|---|
+| Full (width 96) | 17.2 ms | 1,595 kB | 0.9 / 2.7 px | 1.3 / 4.0 deg |
+| Half width | 4.2 ms | 403 kB | 1.0 / 2.8 px | 1.7 / 4.8 deg |
+| Quarter width | 2.0 ms | 104 kB | 1.3 / 3.5 px | 2.5 / 6.5 deg |
+| Eighth width | 1.1 ms | 36 kB | 1.5 / 4.5 px | 3.0 / 9.2 deg |
+| Full, 90% of weights pruned | 16.8 ms | 286 kB zipped | 1.1 / 3.0 px | 1.8 / 5.0 deg |
+| Full, 8-bit | 4.8 ms | 420 kB | 0.9 / 2.7 px | 1.7 / 4.2 deg |
+| **Half width, 8-bit** | **1.8 ms** | **117 kB** | **1.0 / 2.7 px** | **1.9 / 5.4 deg** |
+| Quarter width, 8-bit | 1.2 ms | 40 kB | 1.3 / 3.4 px | 2.6 / 6.7 deg |
+
+What came out of it:
+
+- Half the width with 8-bit weights is the one to use: nine times faster and
+  fourteen times smaller than the full network, with the same position error
+  and about a degree more on heading.
+- Distillation did not help. At every width the network trained on the
+  teacher's outputs was worse than the same network trained on the labels
+  (half width: 3.4 px against 2.8 at the 95% mark). The labels here are
+  already clean and plentiful, so the teacher has little to add.
+- Pruning 75% of the weights costs nothing in accuracy and 90% costs little,
+  but zeroed weights scattered through a layer are still multiplied, so it
+  saves download size and no time.
+- 8-bit weights stop paying at the smallest size: the eighth-width network is
+  slower in 8-bit (1.8 ms) than in floating point (1.1 ms).
+
+The full table is in [docs/compression_table.md](docs/compression_table.md).
+None of these has run on the live camera yet.
 
 ## Roadmap
 

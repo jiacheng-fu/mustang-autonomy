@@ -106,9 +106,20 @@ def main():
     args = ap.parse_args()
     if args.retime:
         rows = json.load(open(OUT / "results.json"))
+        if args.folders:
+            # Also make 8-bit copies of the plainly trained narrower networks, if they are missing.
+            held = [f for f in args.folders if args.test and args.test in f]
+            images = torch.from_numpy(train_pose.load([f for f in args.folders if f not in held])[0])
+            ti, tp = (torch.from_numpy(v) for v in train_pose.load(held))
+            for r in list(rows):
+                out = OUT / f"{r['name']}_int8.onnx"
+                if r["kind"] == "narrower" and not out.exists():
+                    quantize(OUT / f"{r['name']}.onnx", out, images)
+                    rows.append({"name": f"{r['name']}_int8", "kind": "8-bit", "note": "", "ms": 0.0,
+                                 "file_kb": out.stat().st_size / 1024, **score_onnx(out, ti, tp)})
         for r in rows:
             r["ms"] = min(cpu_ms(OUT / f"{r['name']}.onnx") for _ in range(3))
-            print(f"{r['name']:28s} {r['ms']:6.2f} ms", flush=True)
+            print(f"{r['name']:28s} {r['ms']:6.2f} ms  pos {r['pos_95']:.1f} px  heading {r['heading_90']:.1f} deg", flush=True)
         json.dump(rows, open(OUT / "results.json", "w"), indent=1)
         return report(rows)
     torch.manual_seed(0)
