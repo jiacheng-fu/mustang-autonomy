@@ -47,7 +47,7 @@ This is a work in progress. What is and is not done:
 | Start help for a weak car: kick with the wheels straight, harder in reverse and when not moving | Run on the car in `autocal.py`: the first kick broke it away in all 36 starts of the turning test, at full lock and in reverse, at 37% battery. Not yet run in `drive.py` |
 | Tape guide (`capture.py live`, `capture.py guide`) | Computed from the allowed area and the measured turning radius. The track that was laid was taped by hand, not from the guide |
 | Learned car finder (`mustang/posenet.py`, 408,000 parameters): position and heading straight from the camera frame, no colour ranges to tune | Trained on 5,654 recorded frames labelled by the colour detector, scored on a dusk session kept out of training (1,373 frames): car found in every frame, position a median 0.9 px from the colour detector's (95% within 2.7 px), heading a median 1.3 degrees off (90% within 4). It also finds the car in all 305 recorded frames where the colour detector lost it. 17 ms per frame on four CPU cores; a half-width 8-bit copy takes 1.8 ms in 117 kB ([below](#making-the-car-finder-small)). Same room, camera position and car markings as its training data; not yet run on the live camera or used for driving |
-| MLP policy distilled from the planner (DAgger) | Trained in simulation; on the refitted car it reaches 72% success against the planner's 98%, so not yet a usable replacement |
+| MLP policy distilled from the planner (DAgger) | Trained in simulation on the GPU, 2,048 scenes at a time: reaches both objects in 84.9% of 2,000 new scenes against the planner's 98.2%, so not yet a replacement |
 | Open-vocabulary object detection, language commands | Planned |
 
 ## The interesting constraints
@@ -84,6 +84,7 @@ This is a work in progress. What is and is not done:
 | `mustang/vision.py` | Tape segmentation, car pose, car's-eye view, an empty-track frame that keeps up with the light |
 | `mustang/controllers.py` | Teleop, line follower, and the CNN driving policy |
 | `mustang/sim.py`, `planner.py`, `policy.py`, `episode.py` | Simulator, sampling MPC planner, MLP policy, episode runner |
+| `mustang/batchsim.py` | The simulator, a tree planner and the episode runner on tensors: thousands of scenes at once on a GPU |
 | `drive.py` | Main loop: camera, perception, controller, car; records demonstrations |
 | `calibrate.py`, `mustang/calib.py` | Scripted moves that measure speed, delay and turning radius from the camera |
 | `autocal.py`, `mustang/arena.py` | The same moves with nobody placing or catching the car: it positions itself, inside an allowed area |
@@ -95,7 +96,7 @@ This is a work in progress. What is and is not done:
 | `mustang/posenet.py`, `train_pose.py` | A small network that finds the car in a camera frame, and its training on recorded frames |
 | `pose_check.py` | Runs that network next to the colour detector on the camera or a recording; sends nothing to the car |
 | `compress_pose.py` | The width, distillation, pruning and 8-bit study of that network |
-| `train_policy.py` | Trains the MLP in simulation by imitating the planner |
+| `train_policy.py` | Trains the MLP in simulation by imitating the tree planner, on the GPU |
 | `fit_sim.py` | Fits the simulator's car model to real driving logs |
 | `wasd.py`, `car_probe.py`, `ble_scan.py` | Keyboard driving and BLE diagnostics |
 
@@ -184,18 +185,38 @@ thing the car does. It now plans about three U-turns ahead (`planner.horizon`):
 7 s for this car. On 60 random scenes, with 60 s to visit both objects, it
 reached both in 43 looking 5.4 s ahead, 56 at 6.3 s and all 60 at 7.4 s.
 
-Distilling the planner into the MLP does not work yet. On the refitted car
-the planner succeeds in 98% of training scenes; the network, after four rounds
-of DAgger, reaches both objects in 72% of 120 new scenes, and most failures
-are collisions. Two things were tried and made it worse. Giving the network
-its own last action as an input raised its agreement with the planner's
-labels and dropped its success to 66%: it learns to repeat itself. Training
-longer with a wider network peaked at 69% in round three and then fell to 50
-to 63% as timeouts replaced collisions. The network never fits more than
-about 73% of the labels it is trained on, and less each round. The planner
-samples, so in the same state it can label two different actions, and a
-network asked to match both learns neither. That is the thing to fix: labels
-that are a consistent function of the state.
+Distilling the planner into the MLP is partly there: the network reaches both
+objects in 84.9% of 2,000 new scenes, against 98.2% for the planner it copies.
+
+The first attempts stalled at 72%. The sampling planner draws random plans and
+carries its distribution from tick to tick, so the same state can get
+different actions on different calls, and the network never fitted more than
+about 73% of its own training labels. Giving the network its last action as
+an input made it worse (66%): it learns to repeat itself. Training longer
+with a wider network peaked at 69% and fell back.
+
+What moved it was a second planner and a simulator on the GPU
+(`mustang/batchsim.py`). The tree planner scores every plan in a fixed tree,
+six actions at each of five levels, 7,776 plans per state, and keeps nothing
+between calls, so its answer is a function of the state. It drives as well as
+the sampling one (98.2% of 2,000 scenes). Every scene is a row of a tensor,
+and an RTX 5080 plans about 4,500 states a second, which is 35 million
+simulated plans. The network is trained on the cost of all six actions, so
+two actions that are nearly as good both count as right, on each state and
+its mirror image, with a penalty for any action whose every plan crashes.
+
+| Training | Scenes | Reached both | Collided | Out of time |
+|---|---|---|---|---|
+| Sampling planner as teacher, CPU | 120 | 72% | 27 | 7 |
+| Tree planner as teacher, GPU, 1,024 scenes a round | 2,000 | 77.5% | 244 | 206 |
+| The same with 2,048 scenes a round, mirrored states, crash penalty | 2,000 | 84.9% | 54 | 248 |
+| The tree planner itself | 2,000 | 98.2% | 10 | 26 |
+
+Consistent labels were needed but were not the whole problem. A larger
+network memorises the scenes it trained on (84% agreement with the planner)
+and does no better on new ones (about 62%), so what it lacks is variety of
+scenes. Collisions are down to under 3% of drives. What remains is drives
+that never arrive within 60 s, and why has not been looked into.
 
 ## Making the car finder small
 
