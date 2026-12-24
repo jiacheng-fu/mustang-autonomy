@@ -1,15 +1,30 @@
 name: tests
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:   # the "Run workflow" button, or: gh workflow run tests
 jobs:
-  test:
+  windows:             # like the machine that trains; runs on every push
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python -m pytest tests
+      - run: python selfcheck.py
+
+  # Apple Silicon, like the machine that drives the car. Hosted macOS runners are often not
+  # available and the job is then cancelled, which marks the whole run as failed although no
+  # test ran. So this job runs only when started by hand; the Mac runs the same tests itself.
+  macos:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, python: "3.11" }    # Apple Silicon, like the machine that drives the car
-          - { os: macos-latest, python: "3.13" }
-          - { os: windows-latest, python: "3.13" }  # like the machine that trains
-    runs-on: ${{ matrix.os }}
+        python: ["3.11", "3.13"]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
