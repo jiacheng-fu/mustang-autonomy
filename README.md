@@ -17,6 +17,8 @@ sent); the throttle bursts and the safety stops come from the classical
 follower it learned from. The green marker is the learned car finder, run on
 the recording afterwards: it has not yet been used for driving.
 
+The story of the project, with the results in one place: [brianfu.dev/mustang](https://brianfu.dev/mustang/).
+
 ```
 webcam ──> perception ──────────> controller ──────────> BLE driver ──> car
 720p30     tape mask, car pose,   teleop | line follower   25 Hz, 8-byte
