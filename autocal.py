@@ -241,6 +241,7 @@ class Vision:
         log(f"camera settled after {waited:.1f} s, brightness {self.brightness:.0f}")
         self.lock = threading.Lock()
         self.pose, self.stamp, self.frames, self.seen = None, 0.0, 0, 0
+        self.frame = first        # the newest camera frame, for anything that wants to look at the floor
         self.running, self.saved = True, 0.0
         frames_dir.mkdir(parents=True, exist_ok=True)
         self.index = open(frames_dir / "index.csv", "a")
@@ -254,6 +255,7 @@ class Vision:
                 time.sleep(0.003)
                 continue
             last = st
+            self.frame = f
             try:
                 p = self.perceive(f, self.colors, self.bg.image).pose
                 self.bg.update(f, p)
@@ -844,6 +846,9 @@ class Session:
 
 
 async def do_step(s, step):
+    if callable(step):  # a step from another script (command.py), given the session
+        await step(s)
+        return
     if step == "centre":
         s.log(f"step: to the roomiest spot {tuple(round(c) for c in s.arena.centre)}")
         if await s.go_to(*s.arena.centre):
@@ -1027,7 +1032,7 @@ async def real(args, arena, out):
             near = [p for p in found if math.hypot(p.x - mx, p.y - my) < 30]
             if len(near) >= 0.7 * len(samples):
                 pose = near[-1]
-        log(f"start: plan {','.join(args.plan)} x{args.repeats}; car "
+        log(f"start: plan {','.join(getattr(p, '__name__', p) for p in args.plan)} x{args.repeats}; car "
             + (f"at ({pose.x:.0f}, {pose.y:.0f})" if pose else "NOT found") + f", seen in {len(found)} of "
             f"{len(samples)} checks; brightness {vision.brightness:.0f}; "
             f"radii {arena.radii[-1]:.0f}/{arena.radii[1]:.0f} px")

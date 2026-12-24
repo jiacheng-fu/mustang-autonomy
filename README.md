@@ -48,7 +48,7 @@ This is a work in progress. What is and is not done:
 | Tape guide (`capture.py live`, `capture.py guide`) | Computed from the allowed area and the measured turning radius. The track that was laid was taped by hand, not from the guide |
 | Learned car finder (`mustang/posenet.py`, 408,000 parameters): position and heading straight from the camera frame, no colour ranges to tune | Trained on 5,654 recorded frames labelled by the colour detector, scored on a dusk session kept out of training (1,373 frames): car found in every frame, position a median 0.9 px from the colour detector's (95% within 2.7 px), heading a median 1.3 degrees off (90% within 4). It also finds the car in all 305 recorded frames where the colour detector lost it. 17 ms per frame on four CPU cores; a half-width 8-bit copy takes 1.8 ms in 117 kB ([below](#making-the-car-finder-small)). Same room, camera position and car markings as its training data; not yet run on the live camera or used for driving |
 | MLP policy distilled from the planner (DAgger) | Trained in simulation on the GPU, 2,048 scenes at a time: reaches both objects in 84.9% of 2,000 new scenes against the planner's 98.2%, so not yet a replacement |
-| Open-vocabulary object detection, language commands | Planned |
+| Driving from a typed instruction (`command.py`): a local language model lists the objects to visit, an open-vocabulary detector finds them in the camera frame, and the car drives to each | Implemented, not yet run on the car. The language model gets 27 of 30 test instructions right. The detector has found a chair, a sock and a door in this camera's frames, and nothing has yet been placed on the floor for it. With a simulated car and camera, 200 random instructions over two or three objects: 93% of 410 visits reached, stopping a median 82 px (about 13 cm) short; the car's centre crossed an object's edge in 1 of the 200 |
 
 ## The interesting constraints
 
@@ -96,6 +96,7 @@ This is a work in progress. What is and is not done:
 | `mustang/posenet.py`, `train_pose.py` | A small network that finds the car in a camera frame, and its training on recorded frames |
 | `pose_check.py` | Runs that network next to the colour detector on the camera or a recording; sends nothing to the car |
 | `compress_pose.py` | The width, distillation, pruning and 8-bit study of that network |
+| `command.py`, `mustang/language.py` | Driving from a typed instruction: language model, open-vocabulary detector, then the calibration's driving loop |
 | `train_policy.py` | Trains the MLP in simulation by imitating the tree planner, on the GPU |
 | `fit_sim.py` | Fits the simulator's car model to real driving logs |
 | `wasd.py`, `car_probe.py`, `ble_scan.py` | Keyboard driving and BLE diagnostics |
@@ -139,6 +140,14 @@ python drive.py --controller teleop --record data/run1   # arrow keys; also save
 python train_bc.py data/run1
 python drive.py --controller nn
 python sync.py -m "run1"                      # send recordings and weights to the other machine
+```
+
+From a typed instruction (needs `pip install transformers scipy`; not yet run on the car):
+
+```
+python command.py "go to the mug, then the shoe" --look   # what it understood and found; sends nothing
+python command.py "go to the mug, then the shoe" --sim --objects "mug:400,300,30;shoe:900,450,40"
+python command.py "go to the mug, then the shoe"          # drives
 ```
 
 In simulation:
@@ -218,6 +227,40 @@ and does no better on new ones (about 62%), so what it lacks is variety of
 scenes. Collisions are down to under 3% of drives. What remains is drives
 that never arrive within 60 s, and why has not been looked into.
 
+## Driving from an instruction
+
+    python command.py "go to the shoe, but first stop at the red box"
+
+Three stages, all running locally:
+
+1. **Words to a list.** A 3-billion-parameter instruction model
+   (Qwen2.5-3B-Instruct) is asked for the objects to visit, in order, as a JSON
+   list. On 30 test instructions written for this (`tests/commands.json`:
+   reorderings such as "before you go to the book, visit the mug", indirect
+   names such as "the thing you drink coffee from", repeats, things that are
+   not instructions) it gets 27 right. The 1.5B model gets 25, the 0.5B model
+   20, and splitting the sentence on "then" and commas, with no model, 11.
+2. **Names to places.** OWLv2, an open-vocabulary detector, is given each name
+   and the camera frame, brightened because this camera leaves the floor
+   nearly black. It has never been trained on these objects or this room.
+3. **Places to driving.** The objects are cut out of the allowed area and the
+   car drives to each through the unattended calibration's driving loop, which
+   has run on the car: it checks before every packet that the car could still
+   stop inside the area, and never drives blind. Steering looks two arcs
+   ahead, so the car can go round an object in its way.
+
+![Objects found by name in a frame from the overhead camera](docs/command_found.jpg)
+
+The detector on a real frame, asked for "office chair" and "door".
+
+None of this has run on the car. Against the simulated car and camera that
+the calibration code is tested with (latency, missed frames, a wandering
+heading error), 200 random instructions over two or three objects came to 410
+visits. The car reached 93% of them, stopping a median 82 px short of the
+object, about 13 cm. The rest ended in back-and-forth manoeuvring that gave
+up. In one of the 200 runs the car's centre crossed the edge of an object it
+was passing, so on the real floor it will sometimes clip one.
+
 ## Making the car finder small
 
 `compress_pose.py` takes the learned car finder and tries four ways of making
@@ -264,8 +307,8 @@ None of these has run on the live camera yet.
 3. Fit the simulator to real driving logs.
 4. Drive with the learned car finder in place of the colour detector, then
    train it on the car without the sticker and the cloth.
-5. Open-vocabulary object detection and a local language model, so the car
-   can be told "go from the box to the shampoo bottle".
+5. Run `command.py` on the car: a typed instruction, objects on the floor
+   found by name, and the car driving to each.
 
 ## Note
 

@@ -10,6 +10,7 @@ turns the car clockwise on screen: steer +1 (full right) does that going
 forward. Steering is three-position, so every path is a straight line or an
 arc of the full-lock radius.
 """
+import copy
 import json
 import math
 from pathlib import Path
@@ -49,6 +50,21 @@ class Arena:
             return cls(d["allowed"], tuple(d.get("size", size)), d.get("radius", 120.0), d.get("look", 40.0))
         w, h = size
         return cls([(margin, margin), (w - margin, margin), (w - margin, h - margin), (margin, h - margin)], size)
+
+    def with_obstacles(self, discs, pad=0.0):
+        """A copy of this area with things standing in it cut out. discs: (x, y, radius) in
+        pixels; the bumper is kept `pad` pixels clear of each."""
+        other = copy.copy(self)
+        other.radii = dict(self.radii)
+        w, h = self.size
+        ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+        room = self._room.copy()
+        for x, y, r in discs:
+            room = np.minimum(room, np.hypot(xs - x, ys - y) - r - pad)
+        other._room = room
+        cy, cx = np.unravel_index(np.argmax(room), room.shape)
+        other.centre = (float(cx), float(cy))
+        return other
 
     def room(self, x, y):
         """Signed distance in pixels from the edge of the allowed area, positive inside.
