@@ -1,5 +1,8 @@
 # mustang-autonomy
 
+[![tests](https://github.com/jiacheng-fu/mustang-autonomy/actions/workflows/tests.yml/badge.svg)](https://github.com/jiacheng-fu/mustang-autonomy/actions/workflows/tests.yml)
+[Write-up](https://brianfu.dev/mustang/) · [Protocol](docs/protocol.md) · [Results](#status)
+
 Off-board self-driving for a stock Bluetooth toy car. The car is a Maisto Tech
 1:41 Ford Mustang: no sensors, no onboard compute, no SDK, and normally driven
 from a phone app. Here a PC does everything. An overhead webcam watches the
